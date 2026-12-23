@@ -26,7 +26,8 @@ type recheckStream struct {
 }
 
 // Request asks every open stream whose principal matches to check its authorization now, and returns
-// how many matched. A nil match selects every stream. It does not wait for the checks.
+// how many matched. A nil match selects every stream. It does not wait for the checks. They run at about
+// the same time, each asking the Authorizer, so narrow the match when that calls the API server.
 //
 // Make the change visible to the Authorizer first, any decision cache included: a check that reads the
 // old answer keeps the stream. A request made while a stream is opening, or while one of its checks is
