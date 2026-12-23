@@ -8,8 +8,9 @@ host's scope and projection decisions. How Kubernetes checks a caller depends on
 | Per-user | The caller's token or an impersonated user | Resolve the caller, authorize the scope and supply their client. |
 | Shared | One service identity | Authorize every subscriber before serving cached objects; use `kube.SubjectAccessReviewAuthorizer` for Kubernetes RBAC decisions. |
 
-Prefer a per-user backend: Kubernetes RBAC is then the boundary by construction. The wiring for both
-is in [adopting](adopting.md). Watch sharing is an efficiency choice; it never grants a subscriber
+Prefer a per-user backend: Kubernetes RBAC is then the boundary by construction. This page explains what
+each part guarantees; to choose the parts you need and wire them, start with
+[adopting](adopting.md#which-optional-parts-do-you-need). Watch sharing is an efficiency choice; it never grants a subscriber
 the service identity's access. Full/spec Secret redaction also does not replace scope authorization.
 
 These settings describe the current gateway. The native connector reads through a host proxy behind
@@ -94,7 +95,8 @@ checks; zero timeout uses 10 seconds. Timed checks do not call `Clients`.
 A timed check shares the subscriber's delivery gate: while it runs, that subscriber receives no
 objects, and it waits for the delivery in progress. A write to a browser that has stopped reading
 blocks once the buffers fill, so HTTP serving requires a positive `WriteTimeout` with timed checks.
-`Handler` panics at construction without one, and `ServeStream` panics before writing. Test that your mounted middleware supports flushing and write deadlines with the
+`Handler` panics at construction without one, and `ServeStream` panics before writing. Test that your
+mounted middleware supports flushing and write deadlines with the
 [capability-check recipe](../gateway/kube/examples/sharedstream/README.md#middleware-capability-test).
 `Stream` allows timed checks with any sink; the host bounds that sink's I/O and honors cancellation.
 
@@ -117,8 +119,8 @@ and does not reconnect, where cancelling its request would look like a dropped c
 made while a stream is opening or being checked leads to another check. It works with or without an
 interval, and over HTTP needs a positive `WriteTimeout` in either case.
 
-Update or invalidate any decision cache before calling `Request`; a check that reads the old answer
-keeps the stream. A request reaches only this process's streams, and only if your host noticed the
+Update or [invalidate](#reusing-decisions) any decision cache before calling `Request`; a check that reads
+the old answer keeps the stream. A request reaches only this process's streams, and only if your host noticed the
 change, so keep an interval as the backstop. It can be longer than one that is the only bound.
 
 ### What checks cost
@@ -146,16 +148,22 @@ the gate. The request returns once the terminal frame is written or fails. The b
 refusal only if the transport delivers it; a reader that stopped reading may never see it. Bytes
 already written to the socket or buffered by a proxy cannot be recalled.
 
-`ReauthorizationTimeout` covers timed and requested checks only. Opening and snapshot-cycle checks run under the
-request's context, so give host callbacks their own deadlines, but not a short deadline on the whole
-healthy stream.
+`ReauthorizationTimeout` covers timed and requested checks only. Opening and snapshot-cycle checks run
+under the request's context, so give host callbacks their own deadlines, but not a short deadline on the
+whole healthy stream.
 
 ## Shared-watch authorization
 
 [`SharedBackend`](../gateway/shared.go) opens one upstream watch per scope as one service identity.
 The host's `Authorizer` is then the only check between a subscriber and the cached objects, which is
 why sharing is opt-in. Authorize every subscriber with `kube.SubjectAccessReviewAuthorizer`, so
-Kubernetes still decides whether that caller may list and watch the scope.
+Kubernetes still decides whether that caller may list and watch the scope. Run your own scope and
+session rules first, on every check: a review answers for Kubernetes, not for your application.
+
+Use one `SharedBackend` and one review client per upstream API server, resolved together once per
+stream, so that a review never approves a watch on another server. Subscribers are matched by scope
+alone, so one `SharedBackend` over several API servers can serve one caller another's objects. See
+[several API servers](adopting.md#several-api-servers).
 
 The adapter refuses an incomplete review, and an explicit `Denied` wins over `Allowed`. The service
 account needs `create` on `subjectaccessreviews` (`system:auth-delegator`), not impersonation rights.
@@ -180,32 +188,28 @@ stream's projection are not review attributes; the clientset given to the adapte
 server receives the review. This describes the adapter's request, not how every Kubernetes authorizer
 evaluates it.
 
-`kube.NewCachedAuthorizer` asks the same reviews and reuses each decision, allowed or denied, for a
-TTL (10 seconds by default):
+Changing these inputs is a compatibility change for hosts that cache decisions, and is announced in the
+release notes.
 
-```go
-authorizer := kube.NewCachedAuthorizer(clientset, subjectFromUser, 10*time.Second)
-options.Authorizer = authorizer
-```
+### Reusing decisions
 
-- One instance serves one API server. A host with several keeps one beside each `SharedBackend`.
+`kube.NewCachedAuthorizer` asks the same reviews and reuses each decision, allowed or denied, for a TTL
+(10 seconds by default). [Adopting](adopting.md#reuse-access-decisions) shows when it helps and how to
+wire it. What it guarantees:
+
+- A decision is reused only for the identical subject and request, by one instance, which serves one
+  API server. An error is never reused.
+- `SubjectFor` still runs on every check, so resolve session validity there.
 - The TTL is decision freshness in the [revocation budget](#revocation-budget): it can delay a
-  revocation by up to that long. After a change you know of, call `authorizer.Invalidate()`; no later
-  check uses an answer whose review began before it.
-- It saves the repeated reviews of one person's duplicate streams of one scope, such as several tabs.
-  A TTL no longer than `ReauthorizationInterval` does not save a single stream's own timed checks, and
-  different people or resources are different questions.
-- `SubjectFor` still runs on every check, so resolve session validity there. An error is never reused.
+  revocation by up to that long. A review still running is shared whatever its age, for up to its 10
+  second limit, so a shorter TTL does not bound the delay below that.
+- After `Invalidate` returns, no later check uses an answer whose review began before it. Make the
+  change visible to Kubernetes, call `Invalidate`, then `Rechecks.Request`, in that order.
+- A TTL no longer than `ReauthorizationInterval` does not save a single stream's own timed checks.
 
-A host that caches decisions itself must:
-
-- key on the complete subject (user, groups, UID and extra) and the complete request, including the
-  verb;
-- keep decisions from different API servers or targets apart;
-- never let a reused review skip its own checks of session validity or projection policy.
-
-Changing these inputs is a compatibility change for caching hosts, and is announced in the release
-notes.
+A host with a cache of its own must key on the complete subject (user, groups, UID and extra) and the
+complete request, including the verb; keep API servers and targets apart; and never let a reused review
+skip its own checks of session validity or projection policy.
 
 The [shared ConfigMap host](../gateway/kube/examples/sharedstream/README.md) is a tested composition
 of participant identity resolution, service-account reviews, session expiry and bounded HTTP

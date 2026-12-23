@@ -76,7 +76,9 @@ and refuses machinery; see [native editing](../docs/saving.md#native-editing-thr
 `Authorizer` becomes the access boundary. Each scope opens independently, and a caller waiting for
 an opening can leave with its request; the last to leave cancels it. A slow subscriber is
 resnapshotted after `SharedOptions.QueueDepth` live events rather than buffered without bound. See
-[shared-watch authorization](../docs/auth.md#shared-watch-authorization).
+[shared-watch authorization](../docs/auth.md#shared-watch-authorization), and
+[which optional parts you need](../docs/adopting.md#which-optional-parts-do-you-need) for when to share,
+recheck open streams or reuse access decisions.
 
 ## Guides
 

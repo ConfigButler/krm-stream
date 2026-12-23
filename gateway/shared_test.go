@@ -806,3 +806,41 @@ func TestAStreamOverASharedBackendEndsWithTheTypedRefusal(t *testing.T) {
 		t.Errorf("error events = %v, want only the terminal FORBIDDEN", codes)
 	}
 }
+
+// A SharedBackend matches subscribers by scope alone, and the same namespace name in two clusters is
+// the same scope. A host with several upstreams therefore keeps one SharedBackend for each and chooses
+// it from the principal; this pins that the two never meet.
+func TestOneSharedBackendPerUpstreamKeepsEqualScopesApart(t *testing.T) {
+	upstreams := map[Principal]*fakeUpstream{"alice": newFakeUpstream(), "bob": newFakeUpstream()}
+	shared := map[Principal]*SharedBackend{}
+	for principal, up := range upstreams {
+		shared[principal] = NewSharedBackend(up, SharedOptions{})
+		up.send(WatchEvent{Type: WatchAdded, Object: obj("uid-of-"+principal.(string), "cm", "1")})
+		up.send(WatchEvent{Type: WatchBookmark, InitialEventsEnd: true})
+	}
+	g := &Gateway{StreamConfig: StreamConfig{
+		Authorizer: AllowAll{},
+		Clients: func(_ context.Context, _ string, p Principal) (Backend, error) {
+			return shared[p], nil
+		},
+	}}
+
+	// Both streams stay open together, so a shared watch would be found warm by the second.
+	for _, principal := range []string{"alice", "bob"} {
+		events := make(reauthEvents, 32)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- g.Stream(ctx, principal, sharedScopeUnderTest, "", events) }()
+		defer func() { cancel(); <-done }()
+
+		if got, want := awaitEvent(t, events, EventAdded).Object.UID(), "uid-of-"+principal; got != want {
+			t.Errorf("%s received %q, want %q from their own upstream", principal, got, want)
+		}
+		awaitEvent(t, events, EventSynced)
+	}
+	for principal, up := range upstreams {
+		if up.opens() != 1 {
+			t.Errorf("%s's upstream was opened %d times, want 1", principal, up.opens())
+		}
+	}
+}

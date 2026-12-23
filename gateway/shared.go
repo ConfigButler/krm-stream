@@ -16,6 +16,9 @@ import (
 // service identity's cache, and the host's Authorizer is the only check between a caller and the
 // objects. Pair it with kube.SubjectAccessReviewAuthorizer so Kubernetes still decides; see
 // docs/auth.md.
+//
+// Use one SharedBackend per upstream API server. Subscribers are matched by Scope alone, so callers
+// of different API servers whose scopes are equal would otherwise share one server's objects.
 
 // sharedQueueDepth is how many live events one subscriber may fall behind by before it is
 // resnapshotted from the warm cache. The bound keeps one slow consumer from growing memory without
@@ -44,6 +47,9 @@ type SharedOptions struct {
 
 // SharedBackend multiplexes many consumers onto one upstream watch per scope. It is a Backend, so it
 // drops in behind the same seam as any other.
+//
+// It serves one upstream API server. A host with several keeps one SharedBackend for each and selects
+// it in ClientFor, from the principal when Scope.Target does not name the upstream.
 //
 // b.mu guards scopes, openings and backoff, and is never held across an upstream call. Lock order is
 // b.mu before a sharedScope's mu.
@@ -94,6 +100,7 @@ type sharedBackoff struct {
 
 // NewSharedBackend shares one upstream watch per scope across every consumer of it. The upstream is
 // opened as whatever identity `upstream` carries, so your Authorizer becomes the security boundary.
+// Create one per upstream API server and keep it: consumers are matched by Scope alone.
 // The zero SharedOptions{} uses the default queue depth and no observer.
 func NewSharedBackend(upstream Backend, options SharedOptions) *SharedBackend {
 	depth := options.QueueDepth

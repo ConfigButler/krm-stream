@@ -58,8 +58,10 @@ var _ gateway.Authorizer = (*CachedAuthorizer)(nil)
 // instance beside each upstream's gateway.SharedBackend and selects both together, so that one server's
 // answer never opens another server's objects.
 //
-// Reuse delays a revocation by up to ttl; call Invalidate when you know access changed. subjectFor runs
-// on every check, never from the cache, so it is the place to refuse an ended session.
+// Reuse delays a revocation by up to ttl, or by up to 10 seconds if ttl is shorter: a review still
+// running is shared whatever its age, and that is its limit. Call Invalidate when you know access
+// changed. subjectFor runs on every check, never from the cache, so it is the place to refuse an ended
+// session.
 func NewCachedAuthorizer(cs kubernetes.Interface, subjectFor SubjectFor, ttl time.Duration) *CachedAuthorizer {
 	if ttl < 0 {
 		panic("krm-stream/kube: the decision TTL must not be negative")

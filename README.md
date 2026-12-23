@@ -221,7 +221,7 @@ such as `spec`, `status` or ConfigMap `data`. Custom resources follow the same c
 ## Guides
 
 - [Watching resources](docs/why-a-gateway.md): scopes, views, suppression, sharing and recovery.
-- [Adoption](docs/adopting.md): host and browser wiring.
+- [Adoption](docs/adopting.md): host and browser wiring, and [which optional parts you need](docs/adopting.md#which-optional-parts-do-you-need).
 - [Editor state model](docs/client-state-model.md): drafts, conflicts, redactions and arrays.
 - [Saving](docs/saving.md): conditional writes, recovery and user-facing outcomes.
 - [Authorization](docs/auth.md) and [operations](docs/operations.md): identity, revocation and runtime limits.
