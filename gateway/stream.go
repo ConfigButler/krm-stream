@@ -100,6 +100,8 @@ func (g *Gateway) Stream(ctx context.Context, principal Principal, scope Scope, 
 	if policy == nil {
 		policy = StaticProjection(ProjectionFull)
 	}
+	wake, unregister := g.Rechecks.register(principal)
+	defer unregister()
 
 	// quickEnds counts consecutive cycles that ended before they were of use. One is recovered in
 	// band, as continuity loss always is (§5). A second in a row is an upstream that ends every
@@ -130,6 +132,12 @@ func (g *Gateway) Stream(ctx context.Context, principal Principal, scope Scope, 
 		// EventSource reconnects on its own, so a non-terminal refusal would have a revoked user
 		// hammering a forbidden scope forever.
 		//
+		// This check answers any recheck requested before it starts; one requested later stays pending
+		// for the cycle.
+		select {
+		case <-wake:
+		default:
+		}
 		if err := g.Authorizer.Authorize(ctx, principal, scope); err != nil {
 			return g.emitError(ctx, sink, principal, scope, "", err)
 		}
@@ -147,7 +155,7 @@ func (g *Gateway) Stream(ctx context.Context, principal Principal, scope Scope, 
 		}
 
 		tracker := &syncTracker{sink: sink, now: g.clock}
-		err = g.authorizedCycle(ctx, principal, scope, requested, policy, backend, projection, revisions, tracker)
+		err = g.authorizedCycle(ctx, principal, scope, requested, policy, backend, projection, revisions, wake, tracker)
 		switch {
 		case err == nil:
 			// A cycle only ends by error or cancellation; nil would be a bug in the loop below.

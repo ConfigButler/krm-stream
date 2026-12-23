@@ -98,6 +98,31 @@ blocks once the buffers fill, so HTTP serving requires a positive `WriteTimeout`
 [capability-check recipe](../gateway/kube/examples/sharedstream/README.md#middleware-capability-test).
 `Stream` allows timed checks with any sink; the host bounds that sink's I/O and honors cancellation.
 
+### Checking at once when access changes
+
+A host that learns of a change itself, from a watch on its own membership objects for example, need not
+wait for the timer. Give the configuration a `Rechecks` and ask it:
+
+```go
+rechecks := new(gateway.Rechecks) // may be shared by several handlers
+options.Rechecks = rechecks
+
+// When a person's access may have changed, once your Authorizer can see it:
+rechecks.Request(func(p gateway.Principal) bool { return p.(*User).ID == changedID })
+```
+
+`Request` returns at once with the number of streams it matched. Each of them then runs the timed check
+described above, so your `Authorizer` still decides: a denied browser receives a terminal `FORBIDDEN`
+and does not reconnect, where cancelling its request would look like a dropped connection. A request
+made while a stream is opening or being checked leads to another check. It works with or without an
+interval, and over HTTP needs a positive `WriteTimeout` in either case.
+
+Update or invalidate any decision cache before calling `Request`; a check that reads the old answer
+keeps the stream. A request reaches only this process's streams, and only if your host noticed the
+change, so keep an interval as the backstop. It can be longer than one that is the only bound.
+
+### What checks cost
+
 Each check costs the host's authorizer a call. With `SubjectAccessReviewAuthorizer`, 200 subscribers
 on a 30-second interval add about 13 reviews per second (list and watch each), plus opening and
 cycle checks. Choose the interval for both your revocation budget and API-server capacity.
@@ -109,7 +134,7 @@ The time from withdrawing access until a stream stops delivering is made of thes
 | Part | Bounded by | What it covers |
 |---|---|---|
 | Decision freshness | the host | Until the authorizer can see the change: session stores, group sync, any decision cache. |
-| Timer | `ReauthorizationInterval` | Up to one interval until that subscriber's next check. |
+| Timer | `ReauthorizationInterval` | Up to one interval until that subscriber's next check; skipped when the host calls `Rechecks.Request`. |
 | Gate wait | not bounded as a whole | Waits for current delivery; `WriteTimeout` bounds individual HTTP writes, not total gate waiting. |
 | Check | `ReauthorizationTimeout` | Starts once the check holds the gate; covers the `Authorizer` and projection policy. |
 | Termination | `WriteTimeout`, then the host | The refusal is written as the terminal frame; the request then returns and releases its subscription. |
@@ -121,7 +146,7 @@ the gate. The request returns once the terminal frame is written or fails. The b
 refusal only if the transport delivers it; a reader that stopped reading may never see it. Bytes
 already written to the socket or buffered by a proxy cannot be recalled.
 
-`ReauthorizationTimeout` covers periodic checks only. Opening and snapshot-cycle checks run under the
+`ReauthorizationTimeout` covers timed and requested checks only. Opening and snapshot-cycle checks run under the
 request's context, so give host callbacks their own deadlines, but not a short deadline on the whole
 healthy stream.
 

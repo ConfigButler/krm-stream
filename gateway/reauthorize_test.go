@@ -193,7 +193,7 @@ func TestCycleTeardownDoesNotBecomeAuthorizationFailure(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			err := g.authorizedCycle(ctx, "alice", sharedScopeUnderTest, "", StaticProjection(ProjectionFull), backend, ProjectionFull, map[string]map[string]redactionState{}, make(reauthEvents, 8))
+			err := g.authorizedCycle(ctx, "alice", sharedScopeUnderTest, "", StaticProjection(ProjectionFull), backend, ProjectionFull, map[string]map[string]redactionState{}, nil, make(reauthEvents, 8))
 			if err != cycleErr {
 				t.Fatalf("cycle outcome replaced: got %v, want %v", err, cycleErr)
 			}
@@ -233,7 +233,7 @@ func TestExplicitDenialSurvivesConcurrentCycleTeardown(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	err := g.authorizedCycle(ctx, "alice", sharedScopeUnderTest, "", StaticProjection(ProjectionFull), backend, ProjectionFull, map[string]map[string]redactionState{}, make(reauthEvents, 8))
+	err := g.authorizedCycle(ctx, "alice", sharedScopeUnderTest, "", StaticProjection(ProjectionFull), backend, ProjectionFull, map[string]map[string]redactionState{}, nil, make(reauthEvents, 8))
 	se, ok := err.(*StreamError)
 	if !ok || !se.Terminal || se.Code != CodeForbidden {
 		t.Fatalf("lost explicit denial: %v", err)

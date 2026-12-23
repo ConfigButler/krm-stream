@@ -66,7 +66,12 @@ type StreamConfig struct {
 	// bound its I/O and honor cancellation. The revocation budget is documented in docs/auth.md.
 	ReauthorizationInterval time.Duration
 
-	// ReauthorizationTimeout bounds each timed check's Authorizer and projection-policy callbacks,
+	// Rechecks lets the host ask this configuration's open streams to check authorization now, with or
+	// without an interval. Such a check is a timed check in every other way, so HTTP serving requires a
+	// positive WriteTimeout with it too. Nil disables host-requested checks.
+	Rechecks *Rechecks
+
+	// ReauthorizationTimeout bounds each timed or requested check's Authorizer and projection-policy callbacks,
 	// starting once the check holds the subscriber's delivery gate. Zero defaults to 10 seconds.
 	// Authorizers and projection policies must honor context cancellation.
 	ReauthorizationTimeout time.Duration
