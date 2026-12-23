@@ -37,7 +37,7 @@ type Options struct {
 // and `terminal` stops it reconnecting. Unsupported bounded transports instead abort before streaming
 // and report ObservationHTTPTransportRejected.
 func Handler(o Options) http.Handler {
-	validateHTTPServing(o.WriteTimeout, o.ReauthorizationInterval)
+	validateHTTPServing(&o.StreamConfig)
 	switch {
 	case o.Principal == nil:
 		panic("krm-stream: Options.Principal is required — the library must never assume who the caller is")
