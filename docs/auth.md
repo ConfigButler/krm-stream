@@ -155,7 +155,24 @@ stream's projection are not review attributes; the clientset given to the adapte
 server receives the review. This describes the adapter's request, not how every Kubernetes authorizer
 evaluates it.
 
-A host that caches decisions must:
+`kube.NewCachedAuthorizer` asks the same reviews and reuses each decision, allowed or denied, for a
+TTL (10 seconds by default):
+
+```go
+authorizer := kube.NewCachedAuthorizer(clientset, subjectFromUser, 10*time.Second)
+options.Authorizer = authorizer
+```
+
+- One instance serves one API server. A host with several keeps one beside each `SharedBackend`.
+- The TTL is decision freshness in the [revocation budget](#revocation-budget): it can delay a
+  revocation by up to that long. After a change you know of, call `authorizer.Invalidate()`; no later
+  check uses an answer whose review began before it.
+- It saves the repeated reviews of one person's duplicate streams of one scope, such as several tabs.
+  A TTL no longer than `ReauthorizationInterval` does not save a single stream's own timed checks, and
+  different people or resources are different questions.
+- `SubjectFor` still runs on every check, so resolve session validity there. An error is never reused.
+
+A host that caches decisions itself must:
 
 - key on the complete subject (user, groups, UID and extra) and the complete request, including the
   verb;
@@ -163,7 +180,7 @@ A host that caches decisions must:
 - never let a reused review skip its own checks of session validity or projection policy.
 
 Changing these inputs is a compatibility change for caching hosts, and is announced in the release
-notes. The library does not provide a decision cache.
+notes.
 
 The [shared ConfigMap host](../gateway/kube/examples/sharedstream/README.md) is a tested composition
 of participant identity resolution, service-account reviews, session expiry and bounded HTTP

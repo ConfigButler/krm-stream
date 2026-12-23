@@ -65,7 +65,8 @@ type SubjectFor func(gateway.Principal) (Subject, error)
 //
 // # What a review asks
 //
-// A host that caches decisions must key them on exactly what is asked, so this is a contract:
+// CachedAuthorizer reuses these decisions. A host that caches them itself must key them on exactly what
+// is asked, so this is a contract:
 //
 //   - Subject: User, Groups, UID and Extra, exactly as subjectFor returns them.
 //   - Verbs: `list`, then `watch`, one review each. The first refusal or failure ends the check;
@@ -81,40 +82,60 @@ type SubjectFor func(gateway.Principal) (Subject, error)
 // policy evaluates it.
 func SubjectAccessReviewAuthorizer(cs kubernetes.Interface, subjectFor SubjectFor) gateway.Authorizer {
 	return gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, scope gateway.Scope) error {
-		subject, err := subjectFor(p)
+		subject, err := resolveSubject(subjectFor, p)
 		if err != nil {
-			return gateway.Unauthenticated("not authenticated")
+			return err
 		}
-		if subject.User == "" && len(subject.Groups) == 0 {
-			// An empty subject is not "anonymous, and therefore probably fine" — it is a request that
-			// RBAC would evaluate against nobody, and whose result would be meaningless. Refuse.
-			return gateway.Forbidden("no Kubernetes subject for this caller")
+		denial, err := reviewAccess(ctx, cs, subject, scope)
+		if err != nil {
+			return err
 		}
-
-		for _, verb := range []string{"list", "watch"} {
-			allowed, reason, err := review(ctx, cs, subject, scope, verb)
-			if err != nil {
-				// A SubjectAccessReview we could not complete is NOT an allow. If the API server
-				// cannot tell us whether this caller may look, the answer is no.
-				//
-				// An unreachable API server is UPSTREAM_UNAVAILABLE: the stream ends, and the client
-				// may come back. Anything else (a gateway identity that may not create reviews, say)
-				// is the host's misconfiguration, and stays a generic INTERNAL.
-				err = fmt.Errorf("krm-stream/kube: subject access review (%s): %w", verb, err)
-				if se, ok := classify(err).(*gateway.StreamError); ok && se.Code == gateway.CodeUpstreamUnavailable {
-					return se // with its Retry-After hint and cause intact
-				}
-				return err
-			}
-			if !allowed {
-				// The API server's own words, so an operator can find this decision in the audit log
-				// rather than guessing at ours.
-				return gateway.Forbidden(fmt.Sprintf("Kubernetes refused %q on %s for %s: %s",
-					verb, groupResource(scope), subject.User, reason))
-			}
+		if denial != nil {
+			return denial
 		}
 		return nil
 	})
+}
+
+// resolveSubject maps the caller, and refuses one that Kubernetes could not be asked about.
+func resolveSubject(subjectFor SubjectFor, p gateway.Principal) (Subject, error) {
+	subject, err := subjectFor(p)
+	if err != nil {
+		return Subject{}, gateway.Unauthenticated("not authenticated")
+	}
+	if subject.User == "" && len(subject.Groups) == 0 {
+		// An empty subject is not "anonymous, and therefore probably fine" — it is a request that
+		// RBAC would evaluate against nobody, and whose result would be meaningless. Refuse.
+		return Subject{}, gateway.Forbidden("no Kubernetes subject for this caller")
+	}
+	return subject, nil
+}
+
+// reviewAccess asks both verbs. A denial is the API server's answer; an error means it gave none.
+func reviewAccess(ctx context.Context, cs kubernetes.Interface, subject Subject, scope gateway.Scope) (denial *gateway.StreamError, err error) {
+	for _, verb := range []string{"list", "watch"} {
+		allowed, reason, err := review(ctx, cs, subject, scope, verb)
+		if err != nil {
+			// A SubjectAccessReview we could not complete is NOT an allow. If the API server
+			// cannot tell us whether this caller may look, the answer is no.
+			//
+			// An unreachable API server is UPSTREAM_UNAVAILABLE: the stream ends, and the client
+			// may come back. Anything else (a gateway identity that may not create reviews, say)
+			// is the host's misconfiguration, and stays a generic INTERNAL.
+			err = fmt.Errorf("krm-stream/kube: subject access review (%s): %w", verb, err)
+			if se, ok := classify(err).(*gateway.StreamError); ok && se.Code == gateway.CodeUpstreamUnavailable {
+				return nil, se // with its Retry-After hint and cause intact
+			}
+			return nil, err
+		}
+		if !allowed {
+			// The API server's own words, so an operator can find this decision in the audit log
+			// rather than guessing at ours.
+			return gateway.Forbidden(fmt.Sprintf("Kubernetes refused %q on %s for %s: %s",
+				verb, groupResource(scope), subject.User, reason)), nil
+		}
+	}
+	return nil, nil
 }
 
 func review(ctx context.Context, cs kubernetes.Interface, s Subject, scope gateway.Scope, verb string) (bool, string, error) {
