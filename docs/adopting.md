@@ -167,9 +167,14 @@ Plan with the [revocation budget](auth.md#revocation-budget).
 `SharedBackend` opens one upstream watch per scope for every caller, as one service identity. Your
 `Authorizer` is then the only check between a caller and the cached objects, so pair it with
 `kube.SubjectAccessReviewAuthorizer`, which asks Kubernetes whether each caller may list and watch
-the scope:
+the scope.
+
+**Use one `SharedBackend` and one SubjectAccessReview client per upstream API server.** A
+`SharedBackend` matches subscribers by scope alone: target, resource, namespace, name and selector. It
+cannot tell which API server a caller was meant to reach. This example is for a host with one upstream:
 
 ```go
+// One upstream API server, so Clients can ignore the target and the principal.
 shared := gateway.NewSharedBackend(serviceAccountBackend, gateway.SharedOptions{
     QueueDepth: 512,
     Observer:   metrics,
@@ -178,6 +183,36 @@ shared := gateway.NewSharedBackend(serviceAccountBackend, gateway.SharedOptions{
 options.Authorizer = kube.SubjectAccessReviewAuthorizer(clientset, subjectFromUser)
 options.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return shared, nil }
 ```
+
+A host with several upstreams (clusters, virtual clusters or workspaces) selects both from what it
+resolved for the caller:
+
+```go
+// Built once per upstream and kept: a new SharedBackend per request would share nothing.
+type upstream struct {
+    shared     *gateway.SharedBackend // over that API server's service identity
+    authorizer gateway.Authorizer     // SubjectAccessReviewAuthorizer with that API server's clientset
+}
+
+options.Authorizer = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, s gateway.Scope) error {
+    up, err := upstreamFor(s.Target, p) // your lookup; refuses a target this caller may not use
+    if err != nil {
+        return err
+    }
+    return up.authorizer.Authorize(ctx, p, s)
+})
+options.Clients = func(_ context.Context, target string, p gateway.Principal) (gateway.Backend, error) {
+    up, err := upstreamFor(target, p)
+    if err != nil {
+        return nil, err
+    }
+    return up.shared, nil
+}
+```
+
+If your target does not name the upstream, for example because it is always `""`, the principal must.
+With one `SharedBackend` for all of them, two callers whose upstreams both have a namespace `app` would
+share one watch, and one would receive the other's objects. Test that case with two upstreams.
 
 Read [shared-watch authorization](auth.md#shared-watch-authorization) first. The
 [shared ConfigMap host](../gateway/kube/examples/sharedstream/README.md) is a tested composition with

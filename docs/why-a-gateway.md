@@ -71,6 +71,16 @@ A new gateway connection receives a fresh snapshot. SSE sequence numbers and obj
 browser resume tokens. Proposed gateway upstream continuation can reduce resnapshots without changing
 that browser contract; see [proposal 0006](proposals/0006-stream-and-save-implementation-plan.md#4-measured-upstream-continuation).
 
+## One kind per stream
+
+A scope names one resource kind, as a Kubernetes watch does, so a page showing five kinds opens five
+streams. Each kind needs its own upstream watch, snapshot and authorization check, so carrying several
+kinds on one connection would save browser connections and nothing else.
+
+Those connections matter over HTTP/1.1, where browsers allow six per origin: six open streams leave
+none for the page's other requests, including a save. Serve streams over HTTP/2, or open only the
+kinds in view.
+
 ## Optional watch sharing
 
 Without sharing, each stream uses its own backend watch. `SharedBackend` can keep one upstream watch
