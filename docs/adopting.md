@@ -200,13 +200,20 @@ one per scope and serves everyone from it.
 
 The price is that this one watch runs as a service identity of yours, so Kubernetes no longer checks
 each reader by itself. `kube.SubjectAccessReviewAuthorizer` restores that: it asks Kubernetes whether
-each person may list and watch the scope. Always use the two together:
+each person may list and watch the scope. Always use the two together, and keep your own rules from
+step 1 in front: Kubernetes may allow a person more than your application does.
 
 ```go
 // For one API server. Create both once, not per request.
 shared := gateway.NewSharedBackend(serviceAccountBackend, gateway.SharedOptions{})
 
-options.Authorizer = kube.SubjectAccessReviewAuthorizer(clientset, subjectFromUser)
+reviews := kube.SubjectAccessReviewAuthorizer(clientset, subjectFromUser)
+options.Authorizer = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, s gateway.Scope) error {
+    if err := mayOpen(p.(*User), s); err != nil { // your own rules: target, namespace, valid session
+        return err
+    }
+    return reviews.Authorize(ctx, p, s)
+})
 options.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return shared, nil }
 ```
 
@@ -221,9 +228,10 @@ those ask the same question again. `kube.NewCachedAuthorizer` takes the place of
 `SubjectAccessReviewAuthorizer` and reuses each answer for a short time:
 
 ```go
-authorizer := kube.NewCachedAuthorizer(clientset, subjectFromUser, 10*time.Second)
-options.Authorizer = authorizer
+reviews := kube.NewCachedAuthorizer(clientset, subjectFromUser, 10*time.Second)
 ```
+
+The rest of the example above stays the same, and your own rules still run on every check.
 
 It does not help when everyone has one tab: different people and different resources are different
 questions. To send fewer reviews there, use a slower timer with `Rechecks`.
@@ -232,15 +240,16 @@ With both, a change takes three steps, in this order:
 
 ```go
 saveMembership(change)   // 1. Kubernetes can see the change
-authorizer.Invalidate()  // 2. forget the old answers
+reviews.Invalidate()     // 2. forget the old answers
 rechecks.Request(nil)    // 3. ask every open stream again; pass a function to select some
 ```
 
-Requesting before invalidating can check a stream against the old answer and leave it open.
+With [several API servers](#several-api-servers), invalidate the cache of each one affected. Requesting
+before invalidating can check a stream against the old answer and leave it open.
 
 ### Several API servers
 
-**Keep one `SharedBackend` and one authorizer per API server.** A `SharedBackend` tells viewers apart
+**Keep one `SharedBackend` and one review authorizer per API server.** A `SharedBackend` tells viewers apart
 by scope alone: target, resource, namespace, name and selector. If two clusters both have a namespace
 `app` and your target does not name the cluster, for example because it is always `""`, one
 `SharedBackend` for both would show one cluster's objects to the other's users.
@@ -251,8 +260,8 @@ access review and the watch always use the same one:
 ```go
 // Built once per upstream and kept: a new SharedBackend per request would share nothing.
 type upstream struct {
-    shared     *gateway.SharedBackend // over that API server's service identity
-    authorizer gateway.Authorizer     // a review authorizer with that API server's clientset
+    shared  *gateway.SharedBackend // over that API server's service identity
+    reviews gateway.Authorizer     // a review authorizer with that API server's clientset
 }
 
 type caller struct {
@@ -274,6 +283,9 @@ options.Principal = func(r *http.Request) (gateway.Principal, error) {
 }
 options.Authorizer = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, s gateway.Scope) error {
     c := p.(*caller)
+    if err := mayOpen(c.user, s); err != nil { // your own rules, as above
+        return err
+    }
     current, err := upstreamFor(c.user, s.Target)
     if err != nil {
         return err
@@ -281,12 +293,15 @@ options.Authorizer = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.
     if current != c.upstream {
         return gateway.Forbidden("this view has moved; open it again")
     }
-    return c.upstream.authorizer.Authorize(ctx, p, s) // asks the server this stream reads from
+    return c.upstream.reviews.Authorize(ctx, p, s) // asks the server this stream reads from
 })
 options.Clients = func(_ context.Context, _ string, p gateway.Principal) (gateway.Backend, error) {
     return p.(*caller).upstream.shared, nil
 }
 ```
+
+The principal is now a `*caller`, so everything that receives it must expect one: `subjectFromUser`, and
+a `Rechecks.Request` filter, which becomes `p.(*caller).user.ID == changedID`.
 
 Do not look the upstream up separately in `Authorizer` and `Clients`. If a caller moves between two API
 servers, a review on the new one could then approve a watch still reading from the old one. If callers

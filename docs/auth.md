@@ -157,7 +157,8 @@ whole healthy stream.
 [`SharedBackend`](../gateway/shared.go) opens one upstream watch per scope as one service identity.
 The host's `Authorizer` is then the only check between a subscriber and the cached objects, which is
 why sharing is opt-in. Authorize every subscriber with `kube.SubjectAccessReviewAuthorizer`, so
-Kubernetes still decides whether that caller may list and watch the scope.
+Kubernetes still decides whether that caller may list and watch the scope. Run your own scope and
+session rules first, on every check: a review answers for Kubernetes, not for your application.
 
 Use one `SharedBackend` and one review client per upstream API server, resolved together once per
 stream, so that a review never approves a watch on another server. Subscribers are matched by scope
@@ -200,7 +201,8 @@ wire it. What it guarantees:
   API server. An error is never reused.
 - `SubjectFor` still runs on every check, so resolve session validity there.
 - The TTL is decision freshness in the [revocation budget](#revocation-budget): it can delay a
-  revocation by up to that long.
+  revocation by up to that long. A review still running is shared whatever its age, for up to its 10
+  second limit, so a shorter TTL does not bound the delay below that.
 - After `Invalidate` returns, no later check uses an answer whose review began before it. Make the
   change visible to Kubernetes, call `Invalidate`, then `Rechecks.Request`, in that order.
 - A TTL no longer than `ReauthorizationInterval` does not save a single stream's own timed checks.
