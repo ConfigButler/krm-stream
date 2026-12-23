@@ -148,51 +148,111 @@ Render the draft, edit through the store methods and resolve conflicts explicitl
 A quiet stream can still hold an older write version;
 see [why a quiet stream can reject a save](saving.md#why-a-quiet-stream-can-still-reject-a-save).
 
-## 4. Optional: recheck quiet streams on a timer
+## Which optional parts do you need?
 
-Every snapshot cycle reauthorizes, but a quiet stream can go a long time without one. To bound how
-long a revoked caller keeps it, opt into timed checks, and make the `Authorizer` check that the
-caller's session is still valid, since the principal is the one captured when the stream opened:
+Steps 1 to 3 are a complete setup: every stream reads as its own user, and Kubernetes decides what that
+user may see. Add a part below only when its situation is yours.
+
+| Your situation | Add |
+|---|---|
+| Access can be withdrawn while a page stays open | [A timer](#4-optional-end-streams-when-access-is-withdrawn) that checks open streams again |
+| Your application knows the moment access changes | [A recheck on request](#check-at-once-when-you-know-access-changed), beside a slower timer |
+| Many people watch the same resources, and the number of watches is a problem | [Shared watches](#5-optional-share-watches-with-kubernetes-backed-authorization) |
+| You share watches, and people open the same view in several tabs | [Reused access decisions](#reuse-access-decisions) |
+| You share watches, and serve more than one cluster, virtual cluster or workspace | [One set per API server](#several-api-servers) |
+
+## 4. Optional: end streams when access is withdrawn
+
+Every snapshot cycle checks authorization again, but a quiet stream can go a long time without one. A
+timer bounds how long someone keeps a stream they may no longer read:
 
 ```go
 options.ReauthorizationInterval = 30 * time.Second
 options.ReauthorizationTimeout = 5 * time.Second
-options.WriteTimeout = 10 * time.Second // required with timed checks; Handler panics without it
+options.WriteTimeout = 10 * time.Second // required with these checks; Handler panics without it
 ```
 
-Plan with the [revocation budget](auth.md#revocation-budget).
+Each check calls your `Authorizer` with the principal captured when the stream opened, so check there
+that the session is still valid. Someone who is refused gets a terminal error, and the page does not
+reconnect.
+
+### Check at once when you know access changed
+
+If your application removes the member or suspends the account itself, it need not wait for the timer:
+
+```go
+rechecks := new(gateway.Rechecks)
+options.Rechecks = rechecks
+
+// After the change is saved, and your Authorizer can see it:
+rechecks.Request(func(p gateway.Principal) bool { return p.(*User).ID == changedID })
+```
+
+Keep a timer as the backstop; it can now be slower. A request reaches only the streams of the process
+it is made in, and only the changes your application notices. See
+[checking at once](auth.md#checking-at-once-when-access-changes) for the details and the
+[revocation budget](auth.md#revocation-budget) for how long each part takes.
 
 ## 5. Optional: share watches, with Kubernetes-backed authorization
 
-`SharedBackend` opens one upstream watch per scope for every caller, as one service identity. Your
-`Authorizer` is then the only check between a caller and the cached objects, so pair it with
-`kube.SubjectAccessReviewAuthorizer`, which asks Kubernetes whether each caller may list and watch
-the scope.
+By default a hundred people on one view cost a hundred watches at the API server. `SharedBackend` opens
+one per scope and serves everyone from it.
 
-**Use one `SharedBackend` and one SubjectAccessReview client per upstream API server.** A
-`SharedBackend` matches subscribers by scope alone: target, resource, namespace, name and selector. It
-cannot tell which API server a caller was meant to reach. This example is for a host with one upstream:
+The price is that this one watch runs as a service identity of yours, so Kubernetes no longer checks
+each reader by itself. `kube.SubjectAccessReviewAuthorizer` restores that: it asks Kubernetes whether
+each person may list and watch the scope. Always use the two together:
 
 ```go
-// One upstream API server, so Clients can ignore the target and the principal.
-shared := gateway.NewSharedBackend(serviceAccountBackend, gateway.SharedOptions{
-    QueueDepth: 512,
-    Observer:   metrics,
-})
+// For one API server. Create both once, not per request.
+shared := gateway.NewSharedBackend(serviceAccountBackend, gateway.SharedOptions{})
 
 options.Authorizer = kube.SubjectAccessReviewAuthorizer(clientset, subjectFromUser)
 options.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return shared, nil }
 ```
 
-A host with several upstreams (clusters, virtual clusters or workspaces) resolves the caller's upstream
-once, when the stream opens, and keeps it on the principal. The access review and the watch then use the
-same API server for as long as the stream lives:
+The [shared ConfigMap host](../gateway/kube/examples/sharedstream/README.md) is a tested composition with
+session expiry, timed checks and a write timeout. Read
+[shared-watch authorization](auth.md#shared-watch-authorization) before going to production.
+
+### Reuse access decisions
+
+Each check sends two reviews to the API server. When one person has the same view open in several tabs,
+those ask the same question again. `kube.NewCachedAuthorizer` takes the place of
+`SubjectAccessReviewAuthorizer` and reuses each answer for a short time:
+
+```go
+authorizer := kube.NewCachedAuthorizer(clientset, subjectFromUser, 10*time.Second)
+options.Authorizer = authorizer
+```
+
+It does not help when everyone has one tab: different people and different resources are different
+questions. To send fewer reviews there, use a slower timer with `Rechecks`.
+
+With both, a change takes three steps, in this order:
+
+```go
+saveMembership(change)   // 1. Kubernetes can see the change
+authorizer.Invalidate()  // 2. forget the old answers
+rechecks.Request(nil)    // 3. ask every open stream again; pass a function to select some
+```
+
+Requesting before invalidating can check a stream against the old answer and leave it open.
+
+### Several API servers
+
+**Keep one `SharedBackend` and one authorizer per API server.** A `SharedBackend` tells viewers apart
+by scope alone: target, resource, namespace, name and selector. If two clusters both have a namespace
+`app` and your target does not name the cluster, for example because it is always `""`, one
+`SharedBackend` for both would show one cluster's objects to the other's users.
+
+Resolve the caller's API server once, when the stream opens, and keep it on the principal, so that the
+access review and the watch always use the same one:
 
 ```go
 // Built once per upstream and kept: a new SharedBackend per request would share nothing.
 type upstream struct {
     shared     *gateway.SharedBackend // over that API server's service identity
-    authorizer gateway.Authorizer     // SubjectAccessReviewAuthorizer with that API server's clientset
+    authorizer gateway.Authorizer     // a review authorizer with that API server's clientset
 }
 
 type caller struct {
@@ -230,15 +290,8 @@ options.Clients = func(_ context.Context, _ string, p gateway.Principal) (gatewa
 
 Do not look the upstream up separately in `Authorizer` and `Clients`. If a caller moves between two API
 servers, a review on the new one could then approve a watch still reading from the old one. If callers
-can move while streams are open, set `ReauthorizationInterval` so that quiet streams notice too.
-
-If your target does not name the upstream, for example because it is always `""`, the principal must.
-With one `SharedBackend` for all of them, two callers whose upstreams both have a namespace `app` would
-share one watch, and one would receive the other's objects. Test that case with two upstreams.
-
-Read [shared-watch authorization](auth.md#shared-watch-authorization) first. The
-[shared ConfigMap host](../gateway/kube/examples/sharedstream/README.md) is a tested composition with
-session expiry, timed checks and a write timeout.
+can move while streams are open, set `ReauthorizationInterval` so that quiet streams notice too. Test
+with two upstreams that use the same namespace name.
 
 Next: [saving](saving.md) for the host-owned write path and [operations](operations.md) for
 monitoring and limits.

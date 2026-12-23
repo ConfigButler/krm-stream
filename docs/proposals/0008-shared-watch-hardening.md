@@ -36,13 +36,15 @@ connection rather than a refusal. A request runs the existing timed check under 
 timeout and teardown rules; it carries no decision of its own. See
 [checking at once](../auth.md#checking-at-once-when-access-changes).
 
-Grouped per-principal/scope scheduling, decision caches and
-exported attribute builders remain deferred. Revisit them only with measured duplicate requests or a
-specific host lifecycle that existing request cancellation/timed checks cannot handle.
+A decision cache was deferred too, and is now `kube.NewCachedAuthorizer`, because hosts that shared
+watches had to write one and get its key right. It keys on the complete subject and request, belongs to
+one API server, never reuses a failure, and lets the host invalidate every earlier answer. See
+[reusing decisions](../auth.md#reusing-decisions).
 
-Any future cache needs complete subject/request/authority keys, explicit validity and invalidation,
-failure behavior and subscriber isolation. Grouping must not let one expired session retain access
-because another session still passes. Do not infer a cache or immediate revocation guarantee from sharing.
+Grouped per-principal/scope scheduling and exported attribute builders remain deferred. Revisit them only
+with measured duplicate requests that the cache does not remove. Grouping must not let one expired
+session retain access because another session still passes. Do not infer an immediate revocation
+guarantee from sharing.
 
 ## Evidence and limits
 
