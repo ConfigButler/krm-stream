@@ -62,7 +62,8 @@ browser receives only the protocol code and a message chosen for it. Redact befo
 |---|---:|---|
 | `StreamConfig.WriteTimeout` | 0 (no deadline) | set a positive per-operation write-plus-flush budget for bounded HTTP delivery; required with `ReauthorizationInterval` |
 | `StreamConfig.ReauthorizationInterval` | 0 (cycle checks only) | recheck each subscriber on quiet streams; see the [revocation budget](auth.md#revocation-budget) |
-| `StreamConfig.ReauthorizationTimeout` | 10 seconds | bound each periodic check's callbacks once it holds the delivery gate |
+| `StreamConfig.Rechecks` | nil (none) | let the host ask open streams to [check now](auth.md#checking-at-once-when-access-changes); also requires `WriteTimeout` |
+| `StreamConfig.ReauthorizationTimeout` | 10 seconds | bound each timed or requested check's callbacks once it holds the delivery gate |
 | `StreamConfig.HeartbeatInterval` | 20 seconds | set below the shortest proxy idle timeout |
 | `gateway.SharedOptions.QueueDepth` | 256 live events | tune after measuring; it bounds memory per slow subscriber |
 | `ScopePolicy.AllowLabelSelector` | false | enable only for an endpoint that deliberately supports caller narrowing |

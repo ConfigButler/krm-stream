@@ -1,0 +1,299 @@
+package kube
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	authzv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/ConfigButler/krm-stream/gateway"
+)
+
+var cacheScope = gateway.Scope{Version: "v1", Resource: "configmaps", Namespace: "app"}
+
+func subjectIsPrincipal(p gateway.Principal) (Subject, error) {
+	s, ok := p.(Subject)
+	if !ok {
+		return Subject{}, errors.New("signed out")
+	}
+	return s, nil
+}
+
+// countingReviewer answers every review with what allow says now, and counts the reviews.
+func countingReviewer(allow *atomic.Bool) (*fake.Clientset, *atomic.Int32) {
+	cs, reviews := fake.NewSimpleClientset(), new(atomic.Int32)
+	cs.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		reviews.Add(1)
+		sar := a.(k8stesting.CreateAction).GetObject().(*authzv1.SubjectAccessReview)
+		sar.Status = authzv1.SubjectAccessReviewStatus{Allowed: allow.Load(), Reason: "about " + sar.Spec.User}
+		return true, sar, nil
+	})
+	return cs, reviews
+}
+
+func wantCode(t *testing.T, err error, code gateway.ErrorCode) {
+	t.Helper()
+	var se *gateway.StreamError
+	if !errors.As(err, &se) || se.Code != code {
+		t.Fatalf("err = %v, want %s", err, code)
+	}
+}
+
+func TestCachedDecisionsAreReusedUntilTheTTL(t *testing.T) {
+	for name, allowed := range map[string]bool{"allowed": true, "denied": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var allow atomic.Bool
+				allow.Store(allowed)
+				cs, reviews := countingReviewer(&allow)
+				c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Minute)
+				perDecision := int32(1) // a refused list is not followed by a watch
+				if allowed {
+					perDecision = 2
+				}
+				check := func(want int32) {
+					t.Helper()
+					err := c.Authorize(t.Context(), Subject{User: "alice"}, cacheScope)
+					if allowed && err != nil {
+						t.Fatal(err)
+					}
+					if !allowed {
+						wantCode(t, err, gateway.CodeForbidden)
+					}
+					if n := reviews.Load(); n != want {
+						t.Fatalf("%d reviews, want %d", n, want)
+					}
+				}
+				check(perDecision)
+				time.Sleep(time.Minute - 1)
+				check(perDecision)
+				time.Sleep(time.Nanosecond)
+				check(2 * perDecision)
+			})
+		})
+	}
+}
+
+func TestCachedDecisionsAreKeyedOnTheWholeQuestion(t *testing.T) {
+	base := Subject{User: "alice", UID: "1", Groups: []string{"a", "b"}, Extra: map[string]authzv1.ExtraValue{"k": {"a", "b"}}}
+	subject := func(change func(*Subject)) Subject { s := cloneSubject(base); change(&s); return s }
+	scope := func(change func(*gateway.Scope)) gateway.Scope { s := cacheScope; change(&s); return s }
+	questions := []struct {
+		subject Subject
+		scope   gateway.Scope
+	}{
+		{base, cacheScope},
+		{subject(func(s *Subject) { s.User = "bob" }), cacheScope},
+		{subject(func(s *Subject) { s.UID = "2" }), cacheScope},
+		{subject(func(s *Subject) { s.Groups = []string{"a"} }), cacheScope},
+		{subject(func(s *Subject) { s.Groups = []string{"a b"} }), cacheScope},
+		{subject(func(s *Subject) { s.Extra = nil }), cacheScope},
+		{subject(func(s *Subject) { s.Extra["k"] = authzv1.ExtraValue{"a b"} }), cacheScope},
+		{base, scope(func(s *gateway.Scope) { s.Group = "apps" })},
+		{base, scope(func(s *gateway.Scope) { s.Version = "v2" })},
+		{base, scope(func(s *gateway.Scope) { s.Resource = "secrets" })},
+		{base, scope(func(s *gateway.Scope) { s.Namespace = "other" })},
+		{base, scope(func(s *gateway.Scope) { s.Name = "one" })},
+	}
+	var allow atomic.Bool
+	allow.Store(true)
+	cs, reviews := countingReviewer(&allow)
+	c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Hour)
+	for range 2 { // the second round is answered from the cache
+		for _, q := range questions {
+			if err := c.Authorize(t.Context(), q.subject, q.scope); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, want := int(reviews.Load()), 2*len(questions); n != want {
+			t.Fatalf("%d reviews, want %d", n, want)
+		}
+	}
+	// What the reviews do not ask does not split a decision.
+	selected := scope(func(s *gateway.Scope) { s.LabelSelector = "a=b" })
+	if err := c.Authorize(t.Context(), base, selected); err != nil || int(reviews.Load()) != 2*len(questions) {
+		t.Fatalf("a selector asked again: %v", err)
+	}
+}
+
+func TestSubjectForRunsOnEveryCachedCheck(t *testing.T) {
+	var allow, signedOut atomic.Bool
+	allow.Store(true)
+	cs, reviews := countingReviewer(&allow)
+	c := NewCachedAuthorizer(cs, func(p gateway.Principal) (Subject, error) {
+		if signedOut.Load() {
+			return Subject{}, errors.New("session ended")
+		}
+		return p.(Subject), nil
+	}, time.Hour)
+	alice := Subject{User: "alice"}
+	if err := c.Authorize(t.Context(), alice, cacheScope); err != nil {
+		t.Fatal(err)
+	}
+	signedOut.Store(true)
+	wantCode(t, c.Authorize(t.Context(), alice, cacheScope), gateway.CodeUnauthenticated)
+	signedOut.Store(false)
+	if err := c.Authorize(t.Context(), alice, cacheScope); err != nil || reviews.Load() != 2 {
+		t.Fatalf("a signed-out check disturbed the decision: %v, %d reviews", err, reviews.Load())
+	}
+	wantCode(t, c.Authorize(t.Context(), Subject{}, cacheScope), gateway.CodeForbidden)
+}
+
+// blockingCache replaces the API server with one whose nth answer the test gives by hand.
+type pendingAsk struct {
+	ctx    context.Context
+	answer chan error // a denial when it is a *gateway.StreamError
+}
+
+func blockingCache(ttl time.Duration) (*CachedAuthorizer, chan pendingAsk) {
+	asks := make(chan pendingAsk, 16)
+	c := NewCachedAuthorizer(nil, subjectIsPrincipal, ttl)
+	c.ask = func(ctx context.Context, _ Subject, _ gateway.Scope) (*gateway.StreamError, error) {
+		p := pendingAsk{ctx: ctx, answer: make(chan error, 1)}
+		asks <- p
+		select {
+		case err := <-p.answer:
+			if se, ok := err.(*gateway.StreamError); ok {
+				return se, nil
+			}
+			return nil, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return c, asks
+}
+
+func (c *CachedAuthorizer) start(ctx context.Context) chan error {
+	done := make(chan error, 1)
+	go func() { done <- c.Authorize(ctx, Subject{User: "alice"}, cacheScope) }()
+	return done
+}
+
+func TestSimultaneousChecksShareAReviewAndMayLeave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, asks := blockingCache(time.Minute)
+		leaving, leave := context.WithCancel(t.Context())
+		first := c.start(leaving) // the one whose call started the review
+		synctest.Wait()
+		second, third := c.start(t.Context()), c.start(t.Context())
+		synctest.Wait()
+		if len(asks) != 1 {
+			t.Fatalf("%d reviews in flight, want one shared", len(asks))
+		}
+		leave()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the leaving caller got %v", err)
+		}
+		(<-asks).answer <- nil
+		if err := errors.Join(<-second, <-third); err != nil {
+			t.Fatalf("a caller leaving failed the others: %v", err)
+		}
+	})
+}
+
+func TestAFailedReviewIsSharedButNeverReused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, asks := blockingCache(time.Minute)
+		a, b := c.start(t.Context()), c.start(t.Context())
+		synctest.Wait()
+		broken := errors.New("no answer")
+		(<-asks).answer <- broken
+		if errA, errB := <-a, <-b; !errors.Is(errA, broken) || !errors.Is(errB, broken) {
+			t.Fatalf("got %v and %v", errA, errB)
+		}
+		again := c.start(t.Context())
+		(<-asks).answer <- nil
+		if err := <-again; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestASharedReviewIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := blockingCache(time.Minute)
+		began := time.Now()
+		if err := <-c.start(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v", err)
+		}
+		if took := time.Since(began); took != sharedReviewTimeout {
+			t.Fatalf("took %v", took)
+		}
+	})
+}
+
+func TestInvalidateForgetsAFinishedDecision(t *testing.T) {
+	var allow atomic.Bool
+	allow.Store(true)
+	cs, _ := countingReviewer(&allow)
+	c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Hour)
+	if err := c.Authorize(t.Context(), Subject{User: "alice"}, cacheScope); err != nil {
+		t.Fatal(err)
+	}
+	allow.Store(false)
+	c.Invalidate()
+	wantCode(t, c.Authorize(t.Context(), Subject{User: "alice"}, cacheScope), gateway.CodeForbidden)
+}
+
+// The review that was already running when access changed may have read the old answer. Neither a check
+// made while it runs nor one made after it finishes may use it.
+func TestInvalidateDisownsAReviewInFlight(t *testing.T) {
+	for name, oldAnswer := range map[string]error{"old allow": nil, "old failure": errors.New("no answer")} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, asks := blockingCache(time.Minute)
+				before := c.start(t.Context())
+				old := <-asks
+				c.Invalidate()
+
+				during := c.start(t.Context())
+				synctest.Wait()
+				if len(asks) != 1 {
+					t.Fatal("a check after Invalidate joined the review that began before it")
+				}
+				old.answer <- oldAnswer
+				if err := <-before; !errors.Is(err, oldAnswer) {
+					t.Fatalf("the earlier caller got %v", err)
+				}
+				(<-asks).answer <- gateway.Forbidden("revoked")
+				wantCode(t, <-during, gateway.CodeForbidden)
+				// The new decision survived the old review's ending, and is the one reused.
+				wantCode(t, c.Authorize(t.Context(), Subject{User: "alice"}, cacheScope), gateway.CodeForbidden)
+			})
+		})
+	}
+}
+
+func TestExpiredDecisionsAreDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var allow atomic.Bool
+		allow.Store(true)
+		cs, _ := countingReviewer(&allow)
+		c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Minute)
+		for _, user := range []string{"a", "b", "c"} {
+			_ = c.Authorize(t.Context(), Subject{User: user}, cacheScope)
+		}
+		time.Sleep(time.Minute)
+		_ = c.Authorize(t.Context(), Subject{User: "d"}, cacheScope)
+		if n := len(c.decisions); n != 1 {
+			t.Fatalf("%d decisions kept, want only the new one", n)
+		}
+	})
+}
+
+func TestCachedAuthorizerRefusesANegativeTTL(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a negative TTL was accepted")
+		}
+	}()
+	NewCachedAuthorizer(nil, subjectIsPrincipal, -1)
+}

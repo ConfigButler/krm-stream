@@ -29,14 +29,20 @@ subject, request/verb and API-server authority, and retain session/projection ch
 
 ## Deferred work and conditions for reconsideration
 
-Public authorization recheck triggers, grouped per-principal/scope scheduling, decision caches and
+Host-requested rechecks were deferred here until a host needed them, and are now implemented as
+`StreamConfig.Rechecks`. The need: a host that learns of a revocation at once could only cancel the
+request, which required its own registry of open streams and reached the browser as a dropped
+connection rather than a refusal. A request runs the existing timed check under the same delivery gate,
+timeout and teardown rules; it carries no decision of its own. See
+[checking at once](../auth.md#checking-at-once-when-access-changes).
+
+Grouped per-principal/scope scheduling, decision caches and
 exported attribute builders remain deferred. Revisit them only with measured duplicate requests or a
 specific host lifecycle that existing request cancellation/timed checks cannot handle.
 
 Any future cache needs complete subject/request/authority keys, explicit validity and invalidation,
 failure behavior and subscriber isolation. Grouping must not let one expired session retain access
-because another session still passes. Triggers need defined interaction with delivery gates, pending
-checks, teardown and cancellation. Do not infer a cache or immediate revocation guarantee from sharing.
+because another session still passes. Do not infer a cache or immediate revocation guarantee from sharing.
 
 ## Evidence and limits
 

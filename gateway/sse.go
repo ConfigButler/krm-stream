@@ -179,8 +179,8 @@ func writeSSEHeaders(ctx context.Context, w http.ResponseWriter, s *SSESink) err
 // ServeStream runs one HTTP stream, including headers, heartbeats and cleanup. requested is the
 // projection name the caller asked for, which the Projections policy grants or refuses; empty asks it
 // for its default. With WriteTimeout enabled, unsupported writers abort before a stream opens. A
-// positive ReauthorizationInterval requires a positive WriteTimeout; without one it panics before
-// writing anything, as Handler does at construction.
+// positive ReauthorizationInterval, or Rechecks, requires a positive WriteTimeout; without one it
+// panics before writing anything, as Handler does at construction.
 func (g *Gateway) ServeStream(w http.ResponseWriter, r *http.Request, principal Principal, scope Scope, requested Projection) {
 	g.serveHTTP(w, r, func(ctx context.Context, sink *SSESink) {
 		// A terminal frame may itself fail; delivery is not guaranteed on a failed transport.
@@ -197,19 +197,23 @@ func (g *Gateway) ServeStream(w http.ResponseWriter, r *http.Request, principal 
 // stops reading blocks that write once the buffers between fill, and with no deadline it blocks until
 // something else ends the request — so the check, and the revocation it would apply, never runs.
 // Transport-neutral Stream sinks are the host's to bound, and are not checked here.
-func validateHTTPServing(writeTimeout, reauthorizationInterval time.Duration) {
+func validateHTTPServing(c *StreamConfig) {
 	switch {
-	case writeTimeout < 0:
+	case c.WriteTimeout < 0:
 		panic("krm-stream: WriteTimeout must not be negative")
-	case reauthorizationInterval > 0 && writeTimeout == 0:
+	case c.ReauthorizationInterval > 0 && c.WriteTimeout == 0:
 		panic("krm-stream: ReauthorizationInterval requires a positive WriteTimeout for HTTP streams — " +
 			"a timed check waits for the write in progress, and a write to a reader that stopped reading " +
+			"never ends without one")
+	case c.Rechecks != nil && c.WriteTimeout == 0:
+		panic("krm-stream: Rechecks requires a positive WriteTimeout for HTTP streams — " +
+			"a requested check waits for the write in progress, and a write to a reader that stopped reading " +
 			"never ends without one")
 	}
 }
 
 func (g *Gateway) serveHTTP(w http.ResponseWriter, r *http.Request, run func(context.Context, *SSESink)) {
-	validateHTTPServing(g.WriteTimeout, g.ReauthorizationInterval)
+	validateHTTPServing(&g.StreamConfig)
 	if g.WriteTimeout > 0 {
 		if err := CheckHTTPStreaming(w); err != nil {
 			g.observe(Observation{Kind: ObservationHTTPTransportRejected, Code: CodeInternal})
