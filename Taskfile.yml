@@ -31,7 +31,7 @@ vars:
   # Kubernetes 1.35+ is a REQUIREMENT of this library, not a preference: from 1.35, resourceVersion
   # orderability is a Certified Kubernetes conformance requirement, and the gateway relies on it to
   # promise consumers per-object monotonicity. So the cluster we verify against must be one.
-  K3S_IMAGE: rancher/k3s:v1.36.4-k3s1
+  K3S_IMAGE: rancher/k3s:v1.37.4-k3s1
   KUBECONFIG_PATH: '{{.HOME}}/.kube/config' 
 
 tasks:
@@ -249,14 +249,15 @@ tasks:
     dir: gateway
     cmds:
       - go vet ./...
-      - golangci-lint run ./...
+      # `lint` runs this beside lint-kube, and golangci-lint refuses a second instance by default.
+      - golangci-lint run --allow-parallel-runners ./...
 
   lint-kube:
     dir: gateway/kube
     cmds:
       # --build-tags e2e, or the real-cluster suite is the one Go file in the repo nobody vets.
       - go vet -tags e2e ./...
-      - golangci-lint run --build-tags e2e ./...
+      - golangci-lint run --allow-parallel-runners --build-tags e2e ./...
 
   lint-client:
     deps: [_client-deps]

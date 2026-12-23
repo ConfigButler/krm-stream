@@ -484,7 +484,7 @@ func TestAnOpeningFailureReachesEveryWaiterAndBacksOffOnce(t *testing.T) {
 		wantDelay time.Duration
 	}{
 		"retryable with a hint": {UpstreamUnavailable("the API server is unavailable", 5*time.Second), true, 5 * time.Second},
-		"retryable":             {UpstreamUnavailable("the API server is unavailable", 0), true, sharedRetryMin},
+		"retryable":             {UpstreamUnavailable("the API server is unavailable", 0), true, minSharedRetry},
 		"terminal":              {Forbidden("the gateway's identity may not watch this scope"), false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -519,7 +519,7 @@ func TestAnOpeningFailureReachesEveryWaiterAndBacksOffOnce(t *testing.T) {
 				}
 				return
 			}
-			if bo == nil || bo.delay != sharedRetryMin || bo.until.Sub(now) != tc.wantDelay {
+			if bo == nil || bo.delay != minSharedRetry || bo.until.Sub(now) != tc.wantDelay {
 				t.Fatalf("backoff = %+v, want one failure recorded, waiting %v", bo, tc.wantDelay)
 			}
 			_, err := b.Watch(t.Context(), sharedScopeUnderTest)

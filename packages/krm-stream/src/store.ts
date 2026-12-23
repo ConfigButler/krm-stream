@@ -96,8 +96,7 @@ export interface SaveRequest {
 
 /** A stateless projected read can report paths, without inventing stream revision counters. */
 export type ReconciliationOptions =
-  | (ApplyOptions & { redactedPaths?: never })
-  | { redactedPaths: string[]; redacted?: never };
+  (ApplyOptions & { redactedPaths?: never }) | { redactedPaths: string[]; redacted?: never };
 
 interface Resource {
   revision: number;

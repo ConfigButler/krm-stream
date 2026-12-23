@@ -8,9 +8,10 @@
 # Stage 1 (ci): everything the test suites and CI need.
 # Stage 2 (dev): editor tooling + the non-root `vscode` user.
 
-# Base pinned by digest — the SAME image gitops-reverser builds on, so this repo's Go behaves
-# identically to the one that consumes it.
-FROM golang:1.27.1-bookworm@sha256:648f440f42a0958804efb24df176f806f9d353b41f1c0627f666428e40310f6b AS ci
+# Base pinned by digest, on the same Go release gitops-reverser builds with. Dependabot's docker
+# ecosystem moves the version and the digest together. This is the toolchain only: the `go` line in
+# the two go.mod files is the minimum an ADOPTER needs, and does not follow it.
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS ci
 
 ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -40,7 +41,8 @@ RUN apt-get update \
 # TASK_VERSION          -> https://github.com/go-task/task/releases
 # YQ_VERSION            -> https://github.com/mikefarah/yq/releases  (builds conformance/gen/*.json)
 # KUBECTL_VERSION / K3D_VERSION — kept in lockstep with gitops-api, so a cluster stood up
-#   here behaves identically to the one the gateway will really run against.
+#   here behaves identically to the one the gateway will really run against. kubectl supports one
+#   minor either side of the server, so it may lead K3S_IMAGE (Taskfile.yml) by one and no more.
 # NODE_MAJOR            -> the current Node LTS line. 24 runs `.ts` under `node --test`
 #   natively (type stripping), which is why this repo's client suite needs ZERO test deps.
 # ACTIONLINT_VERSION    -> https://github.com/rhysd/actionlint/releases
@@ -48,14 +50,14 @@ RUN apt-get update \
 #   A workflow YAML and a Dockerfile were the only files here with no linter, which is how CI came to
 #   pack a bundle it had never built.
 ENV PATH="/go/bin:/usr/local/go/bin:${PATH}" \
-    GOLANGCI_LINT_VERSION=v2.13.2 \
-    TASK_VERSION=v3.53.1 \
-    YQ_VERSION=v4.53.6 \
-    KUBECTL_VERSION=v1.37.0 \
+    GOLANGCI_LINT_VERSION=v2.16.0 \
+    TASK_VERSION=v3.55.0 \
+    YQ_VERSION=v4.55.1 \
+    KUBECTL_VERSION=v1.37.4 \
     K3D_VERSION=v5.9.0 \
     NODE_MAJOR=24 \
     ACTIONLINT_VERSION=1.7.12 \
-    HADOLINT_VERSION=2.15.1
+    HADOLINT_VERSION=2.17.0
 
 RUN test "$(dpkg --print-architecture)" = "amd64" \
     || (echo "This devcontainer currently supports amd64 only." && exit 1)
@@ -76,14 +78,24 @@ RUN curl -fsSL -o /usr/local/bin/k3d "https://github.com/k3d-io/k3d/releases/dow
 
 # actionlint: typechecks `${{ }}` expressions, catches invalid `runs-on`/`needs`, and shellchecks
 # every `run:` block.
-RUN curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
-    | tar -xzO actionlint > /usr/local/bin/actionlint \
-    && chmod +x /usr/local/bin/actionlint \
+RUN asset="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+    && base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}" \
+    && tmpdir="$(mktemp -d)" \
+    && curl -fsSL "${base}/${asset}" -o "${tmpdir}/${asset}" \
+    && sum="$(curl -fsSL "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt" | awk -v f="${asset}" '$2 == f { print $1 }')" \
+    && echo "${sum}  ${tmpdir}/${asset}" | sha256sum -c - \
+    && tar -xzf "${tmpdir}/${asset}" -C /usr/local/bin actionlint \
+    && rm -rf "${tmpdir}" \
     && actionlint --version
 
 # hadolint: the same for this file. Config in .hadolint.yaml. The `# hadolint ignore=` comments below
-# have, until now, been talking to a linter that was not installed.
-RUN curl -fsSL -o /usr/local/bin/hadolint "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
+# have, until now, been talking to a linter that was not installed. Its checksums.sha256 uses the
+# `sha256sum` binary format (space-asterisk), unlike actionlint's.
+RUN asset="hadolint-linux-x86_64" \
+    && base="https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}" \
+    && curl -fsSL "${base}/${asset}" -o /usr/local/bin/hadolint \
+    && sum="$(curl -fsSL "${base}/checksums.sha256" | awk -v f="*${asset}" '$2 == f { print $1 }')" \
+    && echo "${sum}  /usr/local/bin/hadolint" | sha256sum -c - \
     && chmod +x /usr/local/bin/hadolint \
     && hadolint --version
 
@@ -104,7 +116,10 @@ RUN groupadd --gid 2000 godev \
     && chgrp -R godev /go && chmod -R 2775 /go \
     && setfacl -d -m g:godev:rwx /go && setfacl -d -m u::rwx /go && setfacl -d -m o::rx /go
 
-RUN go install golang.org/x/tools/cmd/goimports@v0.50.0
+# `go clean -cache` in the same layer: a build cache cannot survive in an image (Go evicts entries by
+# mtime, and a layer freezes those), so without it the cache is only dead weight.
+RUN go install golang.org/x/tools/cmd/goimports@v0.54.0 \
+    && go clean -cache
 
 # hadolint ignore=SC2016
 RUN printf '%s\n' 'export PATH="/go/bin:/usr/local/go/bin:${PATH}"' \
@@ -120,10 +135,10 @@ USER root
 ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ENV DLV_VERSION=v1.27.2 \
-    GOPLS_VERSION=v0.23.0 \
-    STATICCHECK_VERSION=v0.8.1 \
-    CODEX_VERSION=0.154.0
+ENV DLV_VERSION=v1.28.0 \
+    GOPLS_VERSION=v0.25.0 \
+    STATICCHECK_VERSION=v0.8.2 \
+    CODEX_VERSION=0.180.0
 
 RUN apt-get update \
     && apt-get -y install --no-install-recommends bash-completion \
@@ -151,7 +166,8 @@ RUN printf '%s\n' \
 
 RUN go install github.com/go-delve/delve/cmd/dlv@${DLV_VERSION} \
     && go install golang.org/x/tools/gopls@${GOPLS_VERSION} \
-    && go install honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}
+    && go install honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION} \
+    && go clean -cache
 
 RUN groupadd --gid 1000 vscode \
     && useradd --uid 1000 --gid vscode --shell /bin/bash --create-home vscode \

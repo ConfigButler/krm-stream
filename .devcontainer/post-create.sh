@@ -3,7 +3,6 @@
 set -euo pipefail
 
 log() { echo "[post-create] $*"; }
-fail() { echo "[post-create] ERROR: $*" >&2; exit 1; }
 
 workspace_dir="${1:-${containerWorkspaceFolder:-$(pwd)}}"
 log "workspace: ${workspace_dir}"
@@ -13,18 +12,23 @@ git_name="$(git config --get user.name || true)"
 git_email="$(git config --get user.email || true)"
 [ -z "${git_name}" ] && git_name="${GIT_USER_NAME:-}"
 [ -z "${git_email}" ] && git_email="${GIT_USER_EMAIL:-}"
+# Personalization, not part of a usable environment: `devcontainer up` or a platform may run this
+# before any identity exists. Report it and carry on.
 if [ -z "${git_name}" ] || [ -z "${git_email}" ]; then
-  fail "Missing Git identity. Set user.name/user.email in Git, or pass GIT_USER_NAME/GIT_USER_EMAIL to the devcontainer."
+  log "WARNING: no Git identity yet. Set user.name/user.email in Git, or pass GIT_USER_NAME/GIT_USER_EMAIL"
+  log "WARNING: to the devcontainer. Commits need one; the rest of the setup does not."
 fi
-git config --global --get user.name  >/dev/null 2>&1 || git config --global user.name  "${git_name}"
-git config --global --get user.email >/dev/null 2>&1 || git config --global user.email "${git_email}"
-git config --global --add safe.directory "${workspace_dir}"
+if [ -n "${git_name}" ] && ! git config --global --get user.name >/dev/null 2>&1; then
+  git config --global user.name "${git_name}"
+fi
+if [ -n "${git_email}" ] && ! git config --global --get user.email >/dev/null 2>&1; then
+  git config --global user.email "${git_email}"
+fi
+git config --global --get-all safe.directory | grep -qxF "${workspace_dir}" \
+  || git config --global --add safe.directory "${workspace_dir}"
 
-# Non-fatal, unlike gitops-api's: this is a public repo, and a contributor without a forwarded
-# SSH agent should still get a working container — they just get unsigned commits.
-log "refreshing Git SSH signing configuration"
-bash "${workspace_dir}/.devcontainer/sync-signing-key.sh" \
-  || log "warning: SSH commit signing not configured (no agent / no key?) — commits will be unsigned"
+# Commit signing is configured by post-start.sh, which runs right after this and on every later start:
+# that is the first hook that can expect a forwarded SSH agent.
 
 # ------------------------------------------------------- home ownership (READ ME) --
 # Every named volume mounted under /home/vscode (~/.claude, ~/.codex, ~/.config/gh, ~/.kube, the
