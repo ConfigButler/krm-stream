@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/ConfigButler/krm-stream/compare/@configbutler/krm-stream-v0.10.0...@configbutler/krm-stream-v0.11.0) (2026-12-23)
+
+
+### Features
+
+* **gateway/kube:** build on client-go v0.37, with a full dependency and tooling round ([#90](https://github.com/ConfigButler/krm-stream/issues/90)) ([92edcc9](https://github.com/ConfigButler/krm-stream/commit/92edcc9964ea9a98d03164b02237931893633f3d))
+
 ## [0.10.0](https://github.com/ConfigButler/krm-stream/compare/@configbutler/krm-stream-v0.9.0...@configbutler/krm-stream-v0.10.0) (2026-10-06)
 
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/ConfigButler/krm-stream/compare/gateway/kube/v0.10.0...gateway/kube/v0.11.0) (2026-12-23)
+
+
+### Features
+
+* **gateway/kube:** build on client-go v0.37, with a full dependency and tooling round ([#90](https://github.com/ConfigButler/krm-stream/issues/90)) ([92edcc9](https://github.com/ConfigButler/krm-stream/commit/92edcc9964ea9a98d03164b02237931893633f3d))
+* **gateway/kube:** reuse access review decisions for a short time ([#87](https://github.com/ConfigButler/krm-stream/issues/87)) ([687f40e](https://github.com/ConfigButler/krm-stream/commit/687f40e4dc43aa9e01ec6053749f3af70d122ef1))
+
+
+### Documentation
+
+* **gateway:** explain when to recheck, share watches and reuse decisions ([#86](https://github.com/ConfigButler/krm-stream/issues/86)) ([a14ee42](https://github.com/ConfigButler/krm-stream/commit/a14ee42ea6786f37f425939ae29ab18b90bf7936))
+
 ## [0.10.0](https://github.com/ConfigButler/krm-stream/compare/gateway/kube/v0.9.0...gateway/kube/v0.10.0) (2026-10-06)
 
 
