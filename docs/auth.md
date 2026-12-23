@@ -132,9 +132,9 @@ The host's `Authorizer` is then the only check between a subscriber and the cach
 why sharing is opt-in. Authorize every subscriber with `kube.SubjectAccessReviewAuthorizer`, so
 Kubernetes still decides whether that caller may list and watch the scope.
 
-Use one `SharedBackend` and one review client per upstream API server, selected together. Subscribers
-are matched by scope alone, so one `SharedBackend` over several API servers can serve one caller
-another's objects. See [several upstreams](adopting.md#5-optional-share-watches-with-kubernetes-backed-authorization).
+Use one `SharedBackend` and one review client per upstream API server, resolved together once per
+stream, so that a review never approves a watch on another server. Subscribers are matched by scope
+alone, so one `SharedBackend` over several API servers can serve one caller another's objects. See [several upstreams](adopting.md#5-optional-share-watches-with-kubernetes-backed-authorization).
 
 The adapter refuses an incomplete review, and an explicit `Denied` wins over `Allowed`. The service
 account needs `create` on `subjectaccessreviews` (`system:auth-delegator`), not impersonation rights.

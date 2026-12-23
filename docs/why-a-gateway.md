@@ -73,13 +73,14 @@ that browser contract; see [proposal 0006](proposals/0006-stream-and-save-implem
 
 ## One kind per stream
 
-A scope names one resource kind, as a Kubernetes watch does, so a page showing five kinds opens five
-streams. Each kind needs its own upstream watch, snapshot and authorization check, so carrying several
-kinds on one connection would save browser connections and nothing else.
+A scope names one resource kind, as a Kubernetes watch does, so a page showing five kinds opens at
+least five streams, and more if it follows one kind in several namespaces. Each scope needs its own
+watch, snapshot and authorization check, so carrying several scopes on one connection would save browser
+connections and nothing else.
 
 Those connections matter over HTTP/1.1, where browsers allow six per origin: six open streams leave
-none for the page's other requests, including a save. Serve streams over HTTP/2, or open only the
-kinds in view.
+none for the page's other requests, including a save. Serve streams over HTTP/2. Where you
+cannot, limit how many scopes are open at once, across all tabs, not only how many kinds.
 
 ## Optional watch sharing
 

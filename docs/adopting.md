@@ -184,8 +184,9 @@ options.Authorizer = kube.SubjectAccessReviewAuthorizer(clientset, subjectFromUs
 options.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) { return shared, nil }
 ```
 
-A host with several upstreams (clusters, virtual clusters or workspaces) selects both from what it
-resolved for the caller:
+A host with several upstreams (clusters, virtual clusters or workspaces) resolves the caller's upstream
+once, when the stream opens, and keeps it on the principal. The access review and the watch then use the
+same API server for as long as the stream lives:
 
 ```go
 // Built once per upstream and kept: a new SharedBackend per request would share nothing.
@@ -194,21 +195,42 @@ type upstream struct {
     authorizer gateway.Authorizer     // SubjectAccessReviewAuthorizer with that API server's clientset
 }
 
-options.Authorizer = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, s gateway.Scope) error {
-    up, err := upstreamFor(s.Target, p) // your lookup; refuses a target this caller may not use
-    if err != nil {
-        return err
-    }
-    return up.authorizer.Authorize(ctx, p, s)
-})
-options.Clients = func(_ context.Context, target string, p gateway.Principal) (gateway.Backend, error) {
-    up, err := upstreamFor(target, p)
+type caller struct {
+    user     *User
+    upstream *upstream
+}
+
+options.Principal = func(r *http.Request) (gateway.Principal, error) {
+    user, err := userFromSession(r)
     if err != nil {
         return nil, err
     }
-    return up.shared, nil
+    // Your lookup. It returns gateway.Forbidden for a target this user may not use.
+    up, err := upstreamFor(user, r.URL.Query().Get("target"))
+    if err != nil {
+        return nil, err
+    }
+    return &caller{user: user, upstream: up}, nil
+}
+options.Authorizer = gateway.AuthorizerFunc(func(ctx context.Context, p gateway.Principal, s gateway.Scope) error {
+    c := p.(*caller)
+    current, err := upstreamFor(c.user, s.Target)
+    if err != nil {
+        return err
+    }
+    if current != c.upstream {
+        return gateway.Forbidden("this view has moved; open it again")
+    }
+    return c.upstream.authorizer.Authorize(ctx, p, s) // asks the server this stream reads from
+})
+options.Clients = func(_ context.Context, _ string, p gateway.Principal) (gateway.Backend, error) {
+    return p.(*caller).upstream.shared, nil
 }
 ```
+
+Do not look the upstream up separately in `Authorizer` and `Clients`. If a caller moves between two API
+servers, a review on the new one could then approve a watch still reading from the old one. If callers
+can move while streams are open, set `ReauthorizationInterval` so that quiet streams notice too.
 
 If your target does not name the upstream, for example because it is always `""`, the principal must.
 With one `SharedBackend` for all of them, two callers whose upstreams both have a namespace `app` would
