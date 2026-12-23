@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.11.0](https://github.com/ConfigButler/krm-stream/compare/gateway/v0.10.0...gateway/v0.11.0) (2026-12-23)
+
+
+### Features
+
+* **gateway/kube:** build on client-go v0.37, with a full dependency and tooling round ([#90](https://github.com/ConfigButler/krm-stream/issues/90)) ([92edcc9](https://github.com/ConfigButler/krm-stream/commit/92edcc9964ea9a98d03164b02237931893633f3d))
+* **gateway:** let the host ask open streams to recheck authorization now ([#85](https://github.com/ConfigButler/krm-stream/issues/85)) ([440eb93](https://github.com/ConfigButler/krm-stream/commit/440eb936bcb9678f77e40938f8866b6041f28e14))
+
+
+### Documentation
+
+* **gateway:** explain when to recheck, share watches and reuse decisions ([#86](https://github.com/ConfigButler/krm-stream/issues/86)) ([a14ee42](https://github.com/ConfigButler/krm-stream/commit/a14ee42ea6786f37f425939ae29ab18b90bf7936))
+* **gateway:** say what a requested recheck costs ([#89](https://github.com/ConfigButler/krm-stream/issues/89)) ([a5a6c87](https://github.com/ConfigButler/krm-stream/commit/a5a6c8774909c57d64bc747771a788848d472822))
+
 ## [0.10.0](https://github.com/ConfigButler/krm-stream/compare/gateway/v0.9.0...gateway/v0.10.0) (2026-10-06)
 
 
