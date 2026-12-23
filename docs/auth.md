@@ -129,6 +129,12 @@ Each check costs the host's authorizer a call. With `SubjectAccessReviewAuthoriz
 on a 30-second interval add about 13 reviews per second (list and watch each), plus opening and
 cycle checks. Choose the interval for both your revocation budget and API-server capacity.
 
+A [requested check](#checking-at-once-when-access-changes) costs the same per stream, but all matching
+streams check at about the same moment: `Request(nil)` with those 200 subscribers is a burst of up to 400
+reviews. Select the principals a change can affect when each check calls the API server.
+[Reusing decisions](#reusing-decisions) helps only where streams ask the identical question. When your
+`Authorizer` answers from memory, `Request(nil)` is the simpler choice, and misses nobody.
+
 ### Revocation budget
 
 The time from withdrawing access until a stream stops delivering is made of these parts:
