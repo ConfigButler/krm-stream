@@ -8,13 +8,13 @@
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},type=bind",
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "features": {
-    "ghcr.io/devcontainers/features/common-utils:2.5.9": {
+    "ghcr.io/devcontainers/features/common-utils:2.7.2": {
       "userUid": "automatic",
       "userGid": "automatic",
       "username": "vscode"
     },
     "ghcr.io/devcontainers/features/git:1": {},
-    "ghcr.io/devcontainers/features/docker-outside-of-docker:1.10.0": {}
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1.11.0": {}
   },
   "runArgs": [
     "--group-add=docker",
@@ -48,6 +48,9 @@
   "postCreateCommand": "bash .devcontainer/post-create.sh '${containerWorkspaceFolder}'",
   "postStartCommand": "bash .devcontainer/post-start.sh '${containerWorkspaceFolder}'",
   "remoteUser": "vscode",
+  // Keep the container running when the VS Code window closes, so a background `claude --bg` session
+  // or a long cluster run survives. Stop it with `docker stop` on the host.
+  "shutdownAction": "none",
   // Anything under /home/vscode that is NOT a named volume lives in the container's writable
   // layer and is DESTROYED on rebuild (which editing this file triggers). Pin the things whose
   // loss is confusing: the gh token, the kubeconfig, the Go caches — and Claude's login.

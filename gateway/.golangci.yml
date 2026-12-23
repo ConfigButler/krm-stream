@@ -10,6 +10,13 @@ linters:
     - misspell
     - revive
     - gosec
+  exclusions:
+    rules:
+      # `<-done` in a test waits for a goroutine; its error is not what the test is about. errcheck
+      # flags it since 2.16, and staticcheck (S1005) rejects the `_ = <-done` that would silence it.
+      - linters: [errcheck]
+        path: _test\.go$
+        source: '<-\w*[dD]one\b'
 
 formatters:
   enable:

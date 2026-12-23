@@ -586,7 +586,7 @@ func TestSharedBackoffResetsOnlyAfterAUsefulWatch(t *testing.T) {
 		b.mu.Lock()
 		delay := b.backoff[key].delay
 		b.mu.Unlock()
-		if want := sharedRetryMin << i; delay != want {
+		if want := minSharedRetry << i; delay != want {
 			t.Fatalf("attempt %d: backoff = %v, want %v: an open that fails at once is not recovery", i, delay, want)
 		}
 		now = now.Add(delay)

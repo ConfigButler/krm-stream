@@ -32,8 +32,8 @@ const sharedQueueDepth = 256
 // A watch is of use once it completed its snapshot and stayed live for minUsefulCycle; only such a
 // watch's end resets the backoff. One early end is tolerated (§5); a second in a row backs off.
 const (
-	sharedRetryMin = time.Second
-	sharedRetryMax = 30 * time.Second
+	minSharedRetry = time.Second
+	maxSharedRetry = 30 * time.Second
 )
 
 // SharedOptions configures an opt-in SharedBackend. Zero values preserve the bounded, safe defaults.
@@ -263,24 +263,24 @@ func (b *SharedBackend) recordFailureLocked(key string, err error) {
 	}
 	now := b.now()
 	for k, old := range b.backoff {
-		if now.Sub(old.until) > sharedRetryMax { // quiet for a full period: forget it, so the map stays small
+		if now.Sub(old.until) > maxSharedRetry { // quiet for a full period: forget it, so the map stays small
 			delete(b.backoff, k)
 		}
 	}
 	bo := b.backoff[key]
 	switch {
 	case bo == nil:
-		bo = &sharedBackoff{delay: sharedRetryMin}
+		bo = &sharedBackoff{delay: minSharedRetry}
 		b.backoff[key] = bo
 	case bo.delay == 0: // so far only an early end, which waits for nothing
-		bo.delay = sharedRetryMin
+		bo.delay = minSharedRetry
 	default:
-		bo.delay = min(2*bo.delay, sharedRetryMax)
+		bo.delay = min(2*bo.delay, maxSharedRetry)
 	}
 	wait := bo.delay
 	if se.RetryAfterMs != nil {
 		if hint := time.Duration(*se.RetryAfterMs) * time.Millisecond; hint > wait {
-			wait = min(hint, sharedRetryMax)
+			wait = min(hint, maxSharedRetry)
 		}
 	}
 	bo.until = now.Add(wait)
