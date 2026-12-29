@@ -605,8 +605,15 @@ func (s *sharedScope) die(cause error) {
 	defer s.mu.Unlock()
 	s.dead = true
 	for sub := range s.subs {
-		// The event is best-effort (a full queue is already resyncing); the close carries the reason.
-		sub.offer(WatchEvent{Type: WatchError, Err: cause})
+		if sub.closed {
+			continue
+		}
+		// The event is best-effort; the close carries the reason. Not offer, which would end a full
+		// queue with a resync of its own and lose the cause.
+		select {
+		case sub.ch <- WatchEvent{Type: WatchError, Err: cause}:
+		default:
+		}
 		sub.end(cause)
 	}
 	s.subs = map[*subscriber]struct{}{}

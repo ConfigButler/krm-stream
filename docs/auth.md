@@ -88,8 +88,10 @@ options.WriteTimeout = 10 * time.Second            // required over HTTP with ti
 ```
 
 Each subscriber is checked on its own timer. Denial, timeout, policy failure or a changed projection
-ends only that stream. A check that gets no answer, because it ran out of time or could not reach the API
-server, ends it with a non-terminal `UPSTREAM_UNAVAILABLE`, so the client reconnects later. Zero interval keeps cycle-only
+ends only that stream. A check that runs out of time ends it with a non-terminal `UPSTREAM_UNAVAILABLE`, so
+the client reconnects later. So does a review from `gateway/kube` that cannot reach the API server. An
+`Authorizer` of your own must return `gateway.UpstreamUnavailable` when it cannot reach what it asks; an
+error that is not a `*gateway.StreamError` becomes a terminal `INTERNAL`. Zero interval keeps cycle-only
 checks; zero timeout uses 10 seconds. Timed checks do not call `Clients`.
 
 A timed check shares the subscriber's delivery gate: while it runs, that subscriber receives no

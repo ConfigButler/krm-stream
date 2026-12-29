@@ -783,6 +783,46 @@ func TestSharedSubscribersReceiveTypedErrorsCausedByAClosedWatch(t *testing.T) {
 	}
 }
 
+// A subscriber that is behind when the upstream dies has no room for the error event. It still learns
+// the real reason when its queue closes, and is not counted as an overflow.
+func TestASubscriberWithAFullQueueLearnsWhyTheUpstreamEnded(t *testing.T) {
+	upstream := newOpenWatcher()
+	overflows := 0
+	b := NewSharedBackend(backendFunc(func() (Watcher, error) { return upstream, nil }), SharedOptions{
+		QueueDepth: 1,
+		Observer: ObserverFunc(func(o Observation) { // only read after the subscriber's queue has closed
+			if o.Kind == ObservationSharedOverflow {
+				overflows++
+			}
+		}),
+	})
+	w, err := b.Watch(t.Context(), sharedScopeUnderTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	upstream.events <- boundary
+	if ev := next(t, w); !ev.InitialEventsEnd {
+		t.Fatalf("got %+v, want the snapshot boundary", ev)
+	}
+	upstream.events <- WatchEvent{Type: WatchAdded, Object: obj("u", "cm", "1")} // fills the queue
+	refusal := Forbidden("the gateway may no longer watch this")
+	upstream.events <- WatchEvent{Type: WatchError, Err: refusal}
+	within(t, upstream.stopped, "the shared watch did not end")
+
+	if ev := next(t, w); ev.Type != WatchAdded {
+		t.Fatalf("got %+v, want the queued event first", ev)
+	}
+	_, err = w.Next(t.Context())
+	var se *StreamError
+	if !errors.As(err, &se) || se.Code != CodeInternal || !se.Terminal || !errors.Is(err, refusal) {
+		t.Errorf("err = %v, want the terminal INTERNAL caused by the refusal", err)
+	}
+	if overflows != 0 {
+		t.Errorf("%d overflows reported for an upstream that ended", overflows)
+	}
+}
+
 func equalHint(a, b *int) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 
 // Seen from the browser: the terminal error is the stream's last event, not a resync and a retry.
