@@ -59,6 +59,9 @@ type SubjectFor func(gateway.Principal) (Subject, error)
 // not list can still be served objects by the list. Checking only `watch` would authorize half of
 // what we are about to do.
 //
+// A review that is not allowed and carries an evaluation error is a failure, not a denial: it returns a
+// retryable UPSTREAM_UNAVAILABLE, with the error's text in the Cause only.
+//
 // It needs the SERVER's own client (a service account) to hold `create` on `subjectaccessreviews`,
 // which is the standard `system:auth-delegator` role. It does NOT need impersonate rights: this asks
 // a question about a user, it does not act as one.
@@ -114,7 +117,7 @@ func resolveSubject(subjectFor SubjectFor, p gateway.Principal) (Subject, error)
 // reviewAccess asks both verbs. A denial is the API server's answer; an error means it gave none.
 func reviewAccess(ctx context.Context, cs kubernetes.Interface, subject Subject, scope gateway.Scope) (denial *gateway.StreamError, err error) {
 	for _, verb := range []string{"list", "watch"} {
-		allowed, reason, err := review(ctx, cs, subject, scope, verb)
+		status, err := review(ctx, cs, subject, scope, verb)
 		if err != nil {
 			// A SubjectAccessReview we could not complete is NOT an allow. If the API server
 			// cannot tell us whether this caller may look, the answer is no.
@@ -128,17 +131,26 @@ func reviewAccess(ctx context.Context, cs kubernetes.Interface, subject Subject,
 			}
 			return nil, err
 		}
-		if !allowed {
-			// The API server's own words, so an operator can find this decision in the audit log
-			// rather than guessing at ours.
-			return gateway.Forbidden(fmt.Sprintf("Kubernetes refused %q on %s for %s: %s",
-				verb, groupResource(scope), subject.User, reason)), nil
+		if status.Allowed && !status.Denied {
+			continue
 		}
+		if status.EvaluationError != "" {
+			// An authorizer failed, so this is no answer, even when Denied is set: a webhook with
+			// `failurePolicy: Deny` that times out reports both, and the API server answers a real
+			// request like that with a 500, not a 403. The error can name internal addresses, so it
+			// goes in the cause only.
+			unanswered := gateway.UpstreamUnavailable("Kubernetes could not check access to this resource; retry later", 0)
+			return nil, withCause(unanswered, fmt.Errorf("krm-stream/kube: subject access review (%s): evaluation error: %s", verb, status.EvaluationError))
+		}
+		// The API server's own words, so an operator can find this decision in the audit log
+		// rather than guessing at ours.
+		return gateway.Forbidden(fmt.Sprintf("Kubernetes refused %q on %s for %s: %s",
+			verb, groupResource(scope), subject.User, status.Reason)), nil
 	}
 	return nil, nil
 }
 
-func review(ctx context.Context, cs kubernetes.Interface, s Subject, scope gateway.Scope, verb string) (bool, string, error) {
+func review(ctx context.Context, cs kubernetes.Interface, s Subject, scope gateway.Scope, verb string) (authzv1.SubjectAccessReviewStatus, error) {
 	sar := &authzv1.SubjectAccessReview{
 		Spec: authzv1.SubjectAccessReviewSpec{
 			User:   s.User,
@@ -162,13 +174,9 @@ func review(ctx context.Context, cs kubernetes.Interface, s Subject, scope gatew
 
 	got, err := cs.AuthorizationV1().SubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
 	if err != nil {
-		return false, "", err
+		return authzv1.SubjectAccessReviewStatus{}, err
 	}
-	reason := got.Status.Reason
-	if got.Status.EvaluationError != "" {
-		reason = got.Status.EvaluationError
-	}
-	return got.Status.Allowed && !got.Status.Denied, reason, nil
+	return got.Status, nil
 }
 
 func groupResource(s gateway.Scope) string {

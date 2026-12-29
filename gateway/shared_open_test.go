@@ -485,7 +485,7 @@ func TestAnOpeningFailureReachesEveryWaiterAndBacksOffOnce(t *testing.T) {
 	}{
 		"retryable with a hint": {UpstreamUnavailable("the API server is unavailable", 5*time.Second), true, 5 * time.Second},
 		"retryable":             {UpstreamUnavailable("the API server is unavailable", 0), true, minSharedRetry},
-		"terminal":              {Forbidden("the gateway's identity may not watch this scope"), false, 0},
+		"terminal":              {ScopeInvalid("the API server does not serve this resource"), false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			up := newGatedUpstream()
@@ -515,7 +515,7 @@ func TestAnOpeningFailureReachesEveryWaiterAndBacksOffOnce(t *testing.T) {
 			b.mu.Unlock()
 			if !tc.backsOff {
 				if bo != nil {
-					t.Fatalf("a terminal refusal backed off: %+v", bo)
+					t.Fatalf("a terminal failure backed off: %+v", bo)
 				}
 				return
 			}

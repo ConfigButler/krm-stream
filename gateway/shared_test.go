@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -711,7 +712,7 @@ func TestASharedUpstreamsLongLivedWatchesRecoverWithoutBackoff(t *testing.T) {
 	var opens atomic.Int32
 	b := NewSharedBackend(backendFunc(func() (Watcher, error) {
 		if opens.Add(1) > 5 {
-			return nil, Forbidden("stop") // ends the test
+			return nil, ScopeInvalid("stop") // ends the test
 		}
 		return &endsWith{events: []WatchEvent{boundary}, err: ErrWatchClosed}, nil
 	}), SharedOptions{})
@@ -723,8 +724,8 @@ func TestASharedUpstreamsLongLivedWatchesRecoverWithoutBackoff(t *testing.T) {
 	defer cancel()
 	err := gw.Stream(ctx, nil, Scope{Version: "v1", Resource: "configmaps", Namespace: "app"}, "", &lockedSink{})
 	var se *StreamError
-	if !errors.As(err, &se) || se.Code != CodeForbidden {
-		t.Fatalf("Stream() = %v after %d opens, want the scripted FORBIDDEN: long-lived watches were backed off", err, opens.Load())
+	if !errors.As(err, &se) || se.Code != CodeScopeInvalid {
+		t.Fatalf("Stream() = %v after %d opens, want the scripted SCOPE_INVALID: long-lived watches were backed off", err, opens.Load())
 	}
 }
 
@@ -744,11 +745,11 @@ func (s *lockedSink) Emit(_ context.Context, ev Event) error {
 // is ErrWatchClosed. StreamError.Unwrap exposes that cause, and reading it as a routine close would
 // turn a terminal refusal into a resync the browser retries, and drop an unavailable error's hint.
 func TestSharedSubscribersReceiveTypedErrorsCausedByAClosedWatch(t *testing.T) {
-	forbidden := Forbidden("the gateway's identity may no longer watch this scope")
-	forbidden.Cause = ErrWatchClosed
+	invalid := ScopeInvalid("the API server no longer serves this resource")
+	invalid.Cause = ErrWatchClosed
 	unavailable := UpstreamUnavailable("the API server is restarting", 4*time.Second)
 	unavailable.Cause = ErrWatchClosed
-	for name, sent := range map[string]*StreamError{"terminal FORBIDDEN": forbidden, "UPSTREAM_UNAVAILABLE with a hint": unavailable} {
+	for name, sent := range map[string]*StreamError{"terminal SCOPE_INVALID": invalid, "UPSTREAM_UNAVAILABLE with a hint": unavailable} {
 		for _, asEvent := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/event=%v", name, asEvent), func(t *testing.T) {
 				b := NewSharedBackend(backendFunc(func() (Watcher, error) {
@@ -784,17 +785,17 @@ func TestSharedSubscribersReceiveTypedErrorsCausedByAClosedWatch(t *testing.T) {
 
 func equalHint(a, b *int) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 
-// Seen from the browser: the terminal refusal is the stream's last event, not a resync and a retry.
-func TestAStreamOverASharedBackendEndsWithTheTypedRefusal(t *testing.T) {
-	forbidden := Forbidden("the gateway's identity may no longer watch this scope")
-	forbidden.Cause = ErrWatchClosed
+// Seen from the browser: the terminal error is the stream's last event, not a resync and a retry.
+func TestAStreamOverASharedBackendEndsWithTheTypedError(t *testing.T) {
+	invalid := ScopeInvalid("the API server no longer serves this resource")
+	invalid.Cause = ErrWatchClosed
 	b := NewSharedBackend(backendFunc(func() (Watcher, error) {
-		return &endsWith{events: []WatchEvent{boundary}, err: forbidden}, nil
+		return &endsWith{events: []WatchEvent{boundary}, err: invalid}, nil
 	}), SharedOptions{})
 	sink, err := streamOver(t, b, nil)
 	var se *StreamError
-	if !errors.As(err, &se) || se.Code != CodeForbidden || !se.Terminal {
-		t.Fatalf("Stream() = %v, want the terminal FORBIDDEN", err)
+	if !errors.As(err, &se) || se.Code != CodeScopeInvalid || !se.Terminal {
+		t.Fatalf("Stream() = %v, want the terminal SCOPE_INVALID", err)
 	}
 	var codes []string
 	for _, ev := range sink.events {
@@ -802,8 +803,54 @@ func TestAStreamOverASharedBackendEndsWithTheTypedRefusal(t *testing.T) {
 			codes = append(codes, fmt.Sprintf("%s terminal=%v", ev.Code, ev.Terminal))
 		}
 	}
-	if len(codes) != 1 || codes[0] != "FORBIDDEN terminal=true" {
-		t.Errorf("error events = %v, want only the terminal FORBIDDEN", codes)
+	if len(codes) != 1 || codes[0] != "SCOPE_INVALID terminal=true" {
+		t.Errorf("error events = %v, want only the terminal SCOPE_INVALID", codes)
+	}
+}
+
+// Kubernetes refusing the shared identity says nothing about the subscriber, whom the Authorizer has
+// allowed. The browser is not told it is forbidden or signed out, nor who the gateway runs as; the
+// host's Diagnostics still are.
+func TestARefusalOfTheSharedIdentityIsNotTheSubscribers(t *testing.T) {
+	const account = "system:serviceaccount:apps:gateway"
+	for refusal, sent := range map[string]*StreamError{
+		"403": Forbidden(`User "` + account + `" cannot watch resource "configmaps"`),
+		"401": Unauthenticated("the API server rejected the credential of " + account),
+	} {
+		for when, upstream := range map[string]backendFunc{
+			"at opening":       func() (Watcher, error) { return nil, fmt.Errorf("open: %w", sent) },
+			"on an open watch": func() (Watcher, error) { return &endsWith{events: []WatchEvent{boundary}, err: sent}, nil },
+			"as an upstream event": func() (Watcher, error) {
+				return &endsWith{events: []WatchEvent{boundary, {Type: WatchError, Err: sent}}}, nil
+			},
+		} {
+			t.Run(refusal+" "+when, func(t *testing.T) {
+				b := NewSharedBackend(upstream, SharedOptions{})
+				var diagnostics []Diagnostic
+				g := &Gateway{StreamConfig: StreamConfig{
+					Authorizer:  AllowAll{},
+					Clients:     func(context.Context, string, Principal) (Backend, error) { return b, nil },
+					Diagnostics: func(d Diagnostic) { diagnostics = append(diagnostics, d) },
+				}}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				sink := &lockedSink{}
+				_ = g.Stream(ctx, "alice", sharedScopeUnderTest, "", sink)
+
+				last := sink.events[len(sink.events)-1]
+				if last.Type != EventError || last.Code != CodeInternal || !last.Terminal {
+					t.Errorf("last event = %+v, want a terminal INTERNAL", last)
+				}
+				for _, ev := range sink.events {
+					if strings.Contains(ev.Message, account) {
+						t.Errorf("the browser was told the service account: %q", ev.Message)
+					}
+				}
+				if len(diagnostics) != 1 || !errors.Is(diagnostics[0].Err, sent) {
+					t.Errorf("diagnostics = %+v, want the original refusal", diagnostics)
+				}
+			})
+		}
 	}
 }
 

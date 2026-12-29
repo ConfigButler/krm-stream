@@ -101,6 +101,8 @@ type sharedBackoff struct {
 // NewSharedBackend shares one upstream watch per scope across every consumer of it. The upstream is
 // opened as whatever identity `upstream` carries, so your Authorizer becomes the security boundary.
 // Create one per upstream API server and keep it: consumers are matched by Scope alone.
+// When the upstream refuses that identity (FORBIDDEN, UNAUTHENTICATED), consumers receive a terminal
+// INTERNAL instead, because the refusal is not theirs.
 // The zero SharedOptions{} uses the default queue depth and no observer.
 func NewSharedBackend(upstream Backend, options SharedOptions) *SharedBackend {
 	depth := options.QueueDepth
@@ -192,6 +194,7 @@ func (b *SharedBackend) settle(op *sharedOpening, w Watcher, err error) {
 	delete(b.openings, op.key)
 	if err != nil {
 		op.cancel()
+		err = hideSharedRefusal(err)
 		b.recordFailureLocked(op.key, err) // once, however many are waiting
 		op.err = err
 	} else {
@@ -207,6 +210,19 @@ func (b *SharedBackend) settle(op *sharedOpening, w Watcher, err error) {
 	}
 	close(op.done)
 	b.mu.Unlock()
+}
+
+// hideSharedRefusal turns a refusal of the shared upstream identity into a terminal INTERNAL. FORBIDDEN
+// and UNAUTHENTICATED tell a subscriber about their own access, which the Authorizer has already
+// allowed, and the refusal's text can name the service account. The original stays as the Cause, for
+// Diagnostics. Any other error is returned unchanged.
+func hideSharedRefusal(err error) error {
+	var se *StreamError
+	if !errors.As(err, &se) || se == nil || (se.Code != CodeForbidden && se.Code != CodeUnauthenticated) {
+		return err
+	}
+	return &StreamError{Code: CodeInternal, Terminal: true, Cause: err,
+		Message: "the server's own access to this resource was refused"}
 }
 
 // collect hands a waiter its share of a settled opening: the failure, or one of the subscriptions
@@ -556,12 +572,13 @@ func (s *sharedScope) fanOutLocked(ev WatchEvent) {
 // die ends the scope: every subscriber is told continuity was lost, and the scope is removed so the
 // next Watch opens a fresh upstream.
 func (s *sharedScope) die(cause error) {
+	cause = hideSharedRefusal(cause)
 	s.mu.Lock()
 	useful := s.usefulLocked()
 	s.mu.Unlock()
 	end := scopeEnd{useful: useful, cause: cause}
 	// A StreamError decides before ErrWatchClosed does, here and below: StreamError.Unwrap exposes
-	// its Cause, so a terminal FORBIDDEN caused by a closed watch also matches ErrWatchClosed.
+	// its Cause, so a terminal error caused by a closed watch also matches ErrWatchClosed.
 	var se *StreamError
 	typed := errors.As(cause, &se) && se != nil
 	closed := !typed && (cause == nil || errors.Is(cause, ErrWatchClosed))
@@ -579,7 +596,7 @@ func (s *sharedScope) die(cause error) {
 	s.cancel()
 
 	// An untyped end is lost continuity: report it as a non-terminal RESYNC_REQUIRED so the stream
-	// loop resnapshots on the same connection. A typed error is passed on unchanged.
+	// loop resnapshots on the same connection. A typed error is passed on as it is.
 	if closed {
 		cause = ResyncRequired("the shared upstream watch ended; a new snapshot cycle follows")
 	}

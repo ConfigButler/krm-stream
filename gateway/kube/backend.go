@@ -475,9 +475,9 @@ func classifyStatus(err error) *gateway.StreamError {
 	return nil
 }
 
-// unavailable reports a transport failure: the API server could not be reached, or went away
-// mid-request. A certificate the client will not trust is not one of those. It is a configuration
-// error that no retry will fix, so it stays an INTERNAL.
+// unavailable reports a failure to get an answer: the API server could not be reached, went away
+// mid-request, or could not be asked in time. A certificate the client will not trust is not one of
+// those. It is a configuration error that no retry will fix, so it stays an INTERNAL.
 func unavailable(err error) bool {
 	var certInvalid x509.CertificateInvalidError
 	var unknownAuthority x509.UnknownAuthorityError
@@ -485,6 +485,11 @@ func unavailable(err error) bool {
 	var verification *tls.CertificateVerificationError
 	if errors.As(err, &certInvalid) || errors.As(err, &unknownAuthority) || errors.As(err, &hostname) || errors.As(err, &verification) {
 		return false
+	}
+	// client-go's rate limiter gives up at once when a request's turn would come after its deadline, with
+	// an error that has no type to match.
+	if strings.Contains(err.Error(), "would exceed context deadline") {
+		return true
 	}
 	var netErr net.Error
 	return errors.As(err, &netErr) || utilnet.IsConnectionRefused(err) || utilnet.IsConnectionReset(err) || utilnet.IsProbableEOF(err)
