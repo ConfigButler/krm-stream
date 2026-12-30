@@ -22,11 +22,49 @@ const (
 	sharedReviewTimeout = 10 * time.Second
 )
 
+// CachedAuthorizerOptions configures a CachedAuthorizer. The zero value is ready to use.
+type CachedAuthorizerOptions struct {
+	// TTL is how long a decision is reused, from when its review began. Zero uses 10 seconds; a negative
+	// one panics.
+	TTL time.Duration
+
+	// OnDecision receives every decision: what an interval and a TTL are chosen by. Those with Reused
+	// false count how often Kubernetes was asked. Nil disables it.
+	//
+	// It is called synchronously and concurrently, before the checks waiting for the decision continue. It
+	// must return promptly, and must not panic or call the authorizer.
+	OnDecision func(Decision)
+}
+
+// Decision describes one answer of a CachedAuthorizer. It names no subject and no scope, so every field
+// can be a metric.
+type Decision struct {
+	Outcome DecisionOutcome
+	// Reused is true for a check answered by a review that an earlier check began, finished or still running.
+	// Otherwise Kubernetes was asked, and this is reported once, even if the check that asked has since left.
+	Reused bool
+	// Took is how long Kubernetes took to answer, over both verbs. Zero when Reused.
+	Took time.Duration
+}
+
+// DecisionOutcome is what a decision said.
+type DecisionOutcome string
+
+const (
+	// DecisionAllowed let the check pass.
+	DecisionAllowed DecisionOutcome = "allowed"
+	// DecisionDenied refused it.
+	DecisionDenied DecisionOutcome = "denied"
+	// DecisionFailed is a review that gave no answer. It refuses the check, and is never kept.
+	DecisionFailed DecisionOutcome = "failed"
+)
+
 // CachedAuthorizer is SubjectAccessReviewAuthorizer with its decisions reused for a short time. It asks
 // exactly the same reviews; see NewCachedAuthorizer.
 type CachedAuthorizer struct {
 	subjectFor SubjectFor
 	ttl        time.Duration
+	onDecision func(Decision)
 	// ask answers one question: a denial is an answer, an error is the lack of one.
 	ask func(context.Context, Subject, gateway.Scope) (denial *gateway.StreamError, err error)
 
@@ -44,11 +82,21 @@ type decision struct {
 	err    error
 }
 
+func (d *decision) outcome() DecisionOutcome {
+	switch {
+	case d.err != nil:
+		return DecisionFailed
+	case d.denial != nil:
+		return DecisionDenied
+	default:
+		return DecisionAllowed
+	}
+}
+
 var _ gateway.Authorizer = (*CachedAuthorizer)(nil)
 
 // NewCachedAuthorizer authorizes like SubjectAccessReviewAuthorizer and reuses each decision, allowed or
-// denied, for ttl from when its review began. Identical checks made at once share one review. Zero ttl
-// uses 10 seconds; a negative one panics.
+// denied, for options.TTL from when its review began. Identical checks made at once share one review.
 //
 // A decision is reused only for the identical question: the complete Subject and the scope's group,
 // version, resource, namespace and name. One decision covers both verbs. A review that failed is
@@ -58,11 +106,12 @@ var _ gateway.Authorizer = (*CachedAuthorizer)(nil)
 // instance beside each upstream's gateway.SharedBackend and selects both together, so that one server's
 // answer never opens another server's objects.
 //
-// Reuse delays a revocation by up to ttl, or by up to 10 seconds if ttl is shorter: a review still
+// Reuse delays a revocation by up to the TTL, or by up to 10 seconds if that is shorter: a review still
 // running is shared whatever its age, and that is its limit. Call Invalidate when you know access
 // changed. subjectFor runs on every check, never from the cache, so it is the place to refuse an ended
 // session.
-func NewCachedAuthorizer(cs kubernetes.Interface, subjectFor SubjectFor, ttl time.Duration) *CachedAuthorizer {
+func NewCachedAuthorizer(cs kubernetes.Interface, subjectFor SubjectFor, options CachedAuthorizerOptions) *CachedAuthorizer {
+	ttl := options.TTL
 	if ttl < 0 {
 		panic("krm-stream/kube: the decision TTL must not be negative")
 	}
@@ -72,6 +121,7 @@ func NewCachedAuthorizer(cs kubernetes.Interface, subjectFor SubjectFor, ttl tim
 	return &CachedAuthorizer{
 		subjectFor: subjectFor,
 		ttl:        ttl,
+		onDecision: options.OnDecision,
 		ask: func(ctx context.Context, subject Subject, scope gateway.Scope) (*gateway.StreamError, error) {
 			return reviewAccess(ctx, cs, subject, scope)
 		},
@@ -95,11 +145,14 @@ func (c *CachedAuthorizer) Authorize(ctx context.Context, p gateway.Principal, s
 	if err != nil {
 		return err
 	}
-	d := c.decide(ctx, subject, scope)
+	d, reused := c.decide(ctx, subject, scope)
 	select {
 	case <-d.done:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if reused {
+		c.report(Decision{Outcome: d.outcome(), Reused: true})
 	}
 	if d.err != nil {
 		return d.err
@@ -110,8 +163,14 @@ func (c *CachedAuthorizer) Authorize(ctx context.Context, p gateway.Principal, s
 	return nil
 }
 
+func (c *CachedAuthorizer) report(decision Decision) {
+	if c.onDecision != nil {
+		c.onDecision(decision)
+	}
+}
+
 // decide returns the decision for a question, starting its review if there is none to reuse.
-func (c *CachedAuthorizer) decide(ctx context.Context, subject Subject, scope gateway.Scope) *decision {
+func (c *CachedAuthorizer) decide(ctx context.Context, subject Subject, scope gateway.Scope) (d *decision, reused bool) {
 	key := decisionKey(subject, scope)
 	now := time.Now()
 
@@ -122,9 +181,9 @@ func (c *CachedAuthorizer) decide(ctx context.Context, subject Subject, scope ga
 		c.swept = now
 	}
 	if d := c.decisions[key]; d != nil && !c.expired(d, now) {
-		return d
+		return d, true
 	}
-	d := &decision{began: now, done: make(chan struct{})}
+	d = &decision{began: now, done: make(chan struct{})}
 	c.decisions[key] = d
 
 	// The review may outlive the caller that started it, so it keeps nothing the caller could change.
@@ -132,7 +191,9 @@ func (c *CachedAuthorizer) decide(ctx context.Context, subject Subject, scope ga
 	reviewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedReviewTimeout)
 	go func() {
 		defer cancel()
+		asked := time.Now()
 		d.denial, d.err = c.ask(reviewCtx, subject, scope)
+		took := time.Since(asked)
 		if d.err != nil {
 			c.mu.Lock()
 			if c.decisions[key] == d { // not one that replaced it after Invalidate
@@ -140,9 +201,11 @@ func (c *CachedAuthorizer) decide(ctx context.Context, subject Subject, scope ga
 			}
 			c.mu.Unlock()
 		}
+		// From here, not from the check that asked: it may have left, and the reviews were sent all the same.
+		c.report(Decision{Outcome: d.outcome(), Took: took})
 		close(d.done)
 	}()
-	return d
+	return d, false
 }
 
 // expired reports whether a decision is too old to reuse. One still being made never is: its timeout

@@ -37,10 +37,10 @@ Participants need named list/watch to subscribe; direct GET/PATCH remains partic
 and separately authorized. Compose with [the conditional-save example](../conditionalsave/handler.go)
 and its host CSRF/audit requirements. No write is routed through the shared service identity.
 
-`Counters` updates logical-stream and active-subscription gauges synchronously and counts transport
-capability rejections. Unknown observation kinds are ignored. No names, subjects or scope values
-become labels. HTTP requests still resolving identity and physical API watch handles are different
-lifetimes; keep host instrumentation for them when needed.
+`Counters` updates logical-stream, active-subscription and upstream-watch gauges synchronously and counts
+transport capability rejections. Unknown observation kinds are ignored. No names, subjects or scope values
+become labels. HTTP requests still resolving identity are a different lifetime; keep host
+instrumentation for them when needed.
 
 ## Middleware capability test
 

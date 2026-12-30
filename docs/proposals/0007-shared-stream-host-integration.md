@@ -35,7 +35,8 @@ reviews per subscriber. Watch sharing reduces upstream duplication, while snapsh
 work and authorization still scale with subscribers. The rehearsal is not a universal capacity claim.
 
 Public identity helpers, authorization caches, grouped scheduling and new metric APIs were not part
-of this change. Use existing host wrappers and bounded labels. [Proposal 0008](0008-shared-watch-hardening.md)
+of this change. Use existing host wrappers and bounded labels. [Proposal 0011](0011-krm-foyer-wishlist.md)
+later added metrics for upstream watches and access decisions, which a wrapper cannot see. [Proposal 0008](0008-shared-watch-hardening.md)
 records subsequent hardening; [proposal 0006](0006-stream-and-save-implementation-plan.md) owns remaining
 continuation and save-progress evaluations. Native browser transport leaves these gateway boundaries
 intact.

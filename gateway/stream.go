@@ -133,10 +133,12 @@ func (g *Gateway) Stream(ctx context.Context, principal Principal, scope Scope, 
 		// hammering a forbidden scope forever.
 		//
 		// This check answers any recheck requested before it starts; one requested later stays pending
-		// for the cycle.
-		select {
-		case <-wake:
-		default:
+		// for the cycle. With WhileOpen set it is not the whole answer, so the request stays pending too.
+		if g.WhileOpen == nil {
+			select {
+			case <-wake:
+			default:
+			}
 		}
 		if err := g.Authorizer.Authorize(ctx, principal, scope); err != nil {
 			return g.emitError(ctx, sink, principal, scope, "", err)

@@ -7,11 +7,12 @@ import (
 )
 
 // Counters illustrates a low-cardinality Observer mapping. Export these atomics
-// through the host's metrics endpoint. None measure physical API-server watches.
-// The same observer can be used by both the gateway and its shared backend.
+// through the host's metrics endpoint. The same observer can be used by the gateway,
+// its shared backend and gateway.ObserveBackend.
 type Counters struct {
 	Streams           atomic.Int64
 	Subscriptions     atomic.Int64
+	UpstreamWatches   atomic.Int64 // what the API server serves
 	TransportRejected atomic.Int64
 }
 
@@ -26,6 +27,10 @@ func (c *Counters) Observe(o gateway.Observation) {
 		c.Subscriptions.Add(1)
 	case gateway.ObservationSharedSubscriptionClosed:
 		c.Subscriptions.Add(-1)
+	case gateway.ObservationUpstreamWatchOpened:
+		c.UpstreamWatches.Add(1)
+	case gateway.ObservationUpstreamWatchClosed:
+		c.UpstreamWatches.Add(-1)
 	case gateway.ObservationHTTPTransportRejected:
 		c.TransportRejected.Add(1)
 	}

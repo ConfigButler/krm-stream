@@ -67,6 +67,7 @@ SubjectAccessReview that fails to evaluate or runs out of time is `UPSTREAM_UNAV
 |---|---:|---|
 | `StreamConfig.WriteTimeout` | 0 (no deadline) | set a positive per-operation write-plus-flush budget for bounded HTTP delivery; required with `ReauthorizationInterval` |
 | `StreamConfig.ReauthorizationInterval` | 0 (cycle checks only) | recheck each subscriber on quiet streams; see the [revocation budget](auth.md#revocation-budget) |
+| `StreamConfig.WhileOpen` | nil (none) | a second `Authorizer` for timed and requested checks only, for [per-user streams](auth.md#checking-a-per-user-stream-while-it-is-open); needs an interval or `Rechecks` |
 | `StreamConfig.Rechecks` | nil (none) | let the host ask open streams to [check now](auth.md#checking-at-once-when-access-changes); also requires `WriteTimeout` |
 | `StreamConfig.ReauthorizationTimeout` | 10 seconds | bound each timed or requested check's callbacks once it holds the delivery gate |
 | `StreamConfig.HeartbeatInterval` | 20 seconds | set below the shortest proxy idle timeout |
@@ -92,9 +93,47 @@ do not panic or reenter the gateway. Update gauges synchronously rather than thr
 queue. Opens precede matching closes, with no global order across lifetimes. Ignore unknown kinds.
 See the tested [counter mapping](../gateway/kube/examples/sharedstream/metrics.go).
 
-These gauges do not count HTTP requests still resolving identity, or upstream watch handles. Measure
-physical API-server WATCH requests separately; the shared-host fixture uses
-`apiserver_longrunning_requests` filtered to the resource and `verb="WATCH"`.
+These gauges do not count HTTP requests still resolving identity.
+
+## Counting what streams cost the API server
+
+**Watches.** Wrap a backend in `gateway.ObserveBackend` to receive `upstream_watch_opened` once a watch opens
+and `upstream_watch_closed` once it is stopped. An attempt that fails reports neither. Wrap the backend *inside*
+a `SharedBackend`, to count real watches rather than subscribers, and use one observer per identity to tell
+them apart:
+
+```go
+shared := gateway.NewSharedBackend(gateway.ObserveBackend(serviceBackend, sharedWatches), gateway.SharedOptions{})
+options.Clients = func(ctx context.Context, target string, p gateway.Principal) (gateway.Backend, error) {
+    own, err := backendFor(ctx, target, p)
+    if err != nil {
+        return nil, err
+    }
+    return gateway.ObserveBackend(own, userWatches), nil
+}
+```
+
+To compare with the API server's own count, read `apiserver_longrunning_requests` filtered to the resource
+and `verb="WATCH"`, as the shared-host fixture does.
+
+**Access decisions.** `kube.CachedAuthorizer` reports each decision to `OnDecision`: allowed, denied or failed,
+whether it was reused, and how long Kubernetes took. It carries no subject and no scope, so every field is a safe label:
+
+```go
+reviews := kube.NewCachedAuthorizer(clientset, subjectFromUser, kube.CachedAuthorizerOptions{
+    TTL: 10 * time.Second,
+    OnDecision: func(d kube.Decision) {
+        decisions.WithLabelValues(string(d.Outcome), strconv.FormatBool(d.Reused)).Inc()
+        if !d.Reused {
+            reviewSeconds.Observe(d.Took.Seconds())
+        }
+    },
+})
+```
+
+Decisions that were not reused are what the API server was asked: two reviews each when allowed, one when
+`list` is refused. If few are reused, a TTL is not saving much; if `failed` rises, look at API-server
+health. Return promptly from it, and do not call the authorizer.
 
 ## Bounded HTTP delivery
 

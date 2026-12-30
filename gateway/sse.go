@@ -180,7 +180,7 @@ func writeSSEHeaders(ctx context.Context, w http.ResponseWriter, s *SSESink) err
 // projection name the caller asked for, which the Projections policy grants or refuses; empty asks it
 // for its default. With WriteTimeout enabled, unsupported writers abort before a stream opens. A
 // positive ReauthorizationInterval, or Rechecks, requires a positive WriteTimeout; without one it
-// panics before writing anything, as Handler does at construction.
+// panics before writing anything, as Handler does at construction. So does WhileOpen without either.
 func (g *Gateway) ServeStream(w http.ResponseWriter, r *http.Request, principal Principal, scope Scope, requested Projection) {
 	g.serveHTTP(w, r, func(ctx context.Context, sink *SSESink) {
 		// A terminal frame may itself fail; delivery is not guaranteed on a failed transport.
@@ -209,6 +209,9 @@ func validateHTTPServing(c *StreamConfig) {
 		panic("krm-stream: Rechecks requires a positive WriteTimeout for HTTP streams — " +
 			"a requested check waits for the write in progress, and a write to a reader that stopped reading " +
 			"never ends without one")
+	case c.WhileOpen != nil && c.ReauthorizationInterval <= 0 && c.Rechecks == nil:
+		panic("krm-stream: WhileOpen requires a positive ReauthorizationInterval or Rechecks — " +
+			"only timed and requested checks ask it, so it would never run")
 	}
 }
 

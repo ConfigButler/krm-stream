@@ -53,6 +53,9 @@ func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scop
 			}
 			checkCtx, finish := context.WithTimeout(cycleCtx, timeout)
 			err := g.Authorizer.Authorize(checkCtx, principal, scope)
+			if err == nil && g.WhileOpen != nil {
+				err = g.WhileOpen.Authorize(checkCtx, principal, scope)
+			}
 			if err == nil {
 				var selected Projection
 				selected, err = policy.SelectProjection(checkCtx, principal, scope, requested)

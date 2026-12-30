@@ -59,7 +59,9 @@ func Handler(cluster *rest.Config, namespace, name string, sessionFor func(*http
 	if err != nil {
 		return nil, err
 	}
-	shared := gateway.NewSharedBackend(kube.NewBackend(data), gateway.SharedOptions{Observer: observer})
+	// The inner wrapper counts real API-server watches; the shared backend counts who joined them.
+	upstream := gateway.ObserveBackend(kube.NewBackend(data), observer)
+	shared := gateway.NewSharedBackend(upstream, gateway.SharedOptions{Observer: observer})
 	sar := kube.SubjectAccessReviewAuthorizer(service, func(p gateway.Principal) (kube.Subject, error) {
 		subject, ok := p.(kube.Subject)
 		if !ok {

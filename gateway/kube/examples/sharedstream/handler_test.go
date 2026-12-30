@@ -212,14 +212,14 @@ func TestCounterMappingConcurrentAndUnknown(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 100 {
 		wg.Go(func() {
-			for _, kind := range []gateway.ObservationKind{gateway.ObservationStreamOpened, gateway.ObservationSharedSubscriptionOpened, "future_kind", gateway.ObservationSharedSubscriptionClosed, gateway.ObservationStreamClosed} {
+			for _, kind := range []gateway.ObservationKind{gateway.ObservationStreamOpened, gateway.ObservationSharedSubscriptionOpened, gateway.ObservationUpstreamWatchOpened, "future_kind", gateway.ObservationUpstreamWatchClosed, gateway.ObservationSharedSubscriptionClosed, gateway.ObservationStreamClosed} {
 				c.Observe(gateway.Observation{Kind: kind})
 			}
 		})
 	}
 	wg.Wait()
 	c.Observe(gateway.Observation{Kind: gateway.ObservationHTTPTransportRejected})
-	if c.Streams.Load() != 0 || c.Subscriptions.Load() != 0 || c.TransportRejected.Load() != 1 {
+	if c.Streams.Load() != 0 || c.Subscriptions.Load() != 0 || c.UpstreamWatches.Load() != 0 || c.TransportRejected.Load() != 1 {
 		t.Fatal("counter mapping is unbalanced")
 	}
 }
