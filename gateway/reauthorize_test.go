@@ -2,6 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,33 +76,69 @@ func TestTimedRevocationOnlyDisconnectsDeniedSharedSubscriber(t *testing.T) {
 	<-bDone
 }
 
-func TestTimedAuthorizationTimeoutFailsClosed(t *testing.T) {
-	var calls atomic.Int32
-	upstream := newFakeUpstream()
-	g := &Gateway{
-		StreamConfig: StreamConfig{
-			Authorizer: AuthorizerFunc(func(ctx context.Context, _ Principal, _ Scope) error {
-				if calls.Add(1) == 1 {
-					return nil
+// A check that runs out of time ends the stream, but is no answer about the caller, so the client may
+// come back. An authorizer that did answer, however late, is taken at its word.
+func TestACheckThatRunsOutOfTimeEndsTheStreamRetryably(t *testing.T) {
+	for name, tc := range map[string]struct {
+		late     func(context.Context) error
+		code     ErrorCode
+		terminal bool
+	}{
+		"returns the context's error": {func(ctx context.Context) error { return ctx.Err() }, CodeUpstreamUnavailable, false},
+		"hides the context's error":   {func(context.Context) error { return errors.New("secret: no answer") }, CodeUpstreamUnavailable, false},
+		"allows too late":             {func(context.Context) error { return nil }, CodeUpstreamUnavailable, false},
+		"denies too late":             {func(context.Context) error { return Forbidden("revoked") }, CodeForbidden, true},
+	} {
+		for _, requested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/requested=%v", name, requested), func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := newFakeUpstream()
+				checking := make(chan struct{})
+				g := &Gateway{
+					StreamConfig: StreamConfig{
+						Authorizer: AuthorizerFunc(func(ctx context.Context, _ Principal, _ Scope) error {
+							if calls.Add(1) == 1 {
+								return nil
+							}
+							close(checking)
+							<-ctx.Done()
+							upstream.send(WatchEvent{Type: WatchAdded, Object: obj("u", "cm", "1")})
+							return tc.late(ctx)
+						}),
+						Clients:                func(context.Context, string, Principal) (Backend, error) { return upstream, nil },
+						ReauthorizationTimeout: 5 * time.Millisecond,
+					},
 				}
-				<-ctx.Done()
-				return ctx.Err()
-			}),
-			Clients:                 func(context.Context, string, Principal) (Backend, error) { return upstream, nil },
-			ReauthorizationInterval: time.Millisecond,
-			ReauthorizationTimeout:  5 * time.Millisecond,
-		},
+				if requested {
+					g.Rechecks = new(Rechecks)
+				} else {
+					g.ReauthorizationInterval = 5 * time.Millisecond
+				}
+				events := make(reauthEvents, 32)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- g.Stream(ctx, "alice", sharedScopeUnderTest, "", events) }()
+				awaitEvent(t, events, EventReset)
+				if requested {
+					g.Rechecks.Request(nil)
+				}
+				within(t, checking, "the check never started")
+
+				ev := <-events // the next one: nothing is delivered while the check runs, or after it
+				if ev.Type != EventError || ev.Code != tc.code || ev.Terminal != tc.terminal {
+					t.Errorf("got %+v, want %s terminal=%v", ev, tc.code, tc.terminal)
+				}
+				if strings.Contains(ev.Message, "secret") {
+					t.Errorf("the authorizer's error reached the browser: %q", ev.Message)
+				}
+				<-done
+				if len(events) != 0 {
+					t.Errorf("%d events after the error", len(events))
+				}
+			})
+		}
 	}
-	events := make(reauthEvents, 32)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- g.Stream(ctx, "alice", sharedScopeUnderTest, "", events) }()
-	ev := awaitEvent(t, events, EventError)
-	if !ev.Terminal || ev.Code != CodeInternal {
-		t.Fatalf("timeout did not fail closed: %+v", ev)
-	}
-	<-done
 }
 
 func TestTimedProjectionWithdrawalTerminatesStream(t *testing.T) {

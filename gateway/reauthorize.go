@@ -63,6 +63,13 @@ func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scop
 			if err == nil {
 				err = checkCtx.Err()
 			}
+			// No answer in time is not a refusal. A typed error is an answer, however late.
+			var answer *StreamError
+			if err != nil && errors.Is(checkCtx.Err(), context.DeadlineExceeded) && !errors.As(err, &answer) {
+				unanswered := UpstreamUnavailable("the access check did not finish in time; retry later", 0)
+				unanswered.Cause = err
+				err = unanswered
+			}
 			// Inspect cancellation before finish cancels the check itself. Teardown of a
 			// recoverable cycle must not replace its original error with a terminal refusal.
 			teardown := cycleCtx.Err() != nil && errors.Is(err, context.Canceled)
@@ -74,8 +81,8 @@ func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scop
 			}
 			if err != nil {
 				// Fail closed even if a host returns a normally recoverable StreamError. The one
-				// exception is an unreachable authority (a SubjectAccessReview that could not be
-				// sent): the stream still ends, but the client may reconnect later.
+				// exception is an authority that gave no answer (unreachable, or out of time): the
+				// stream still ends, but the client may reconnect later.
 				se := *asStreamError(err)
 				se.Terminal = se.Code != CodeUpstreamUnavailable
 				cancel()

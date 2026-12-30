@@ -88,8 +88,10 @@ options.WriteTimeout = 10 * time.Second            // required over HTTP with ti
 ```
 
 Each subscriber is checked on its own timer. Denial, timeout, policy failure or a changed projection
-ends only that stream. A SubjectAccessReview that cannot reach the API server ends it with a
-non-terminal `UPSTREAM_UNAVAILABLE`, so the client reconnects later. Zero interval keeps cycle-only
+ends only that stream. A check that runs out of time ends it with a non-terminal `UPSTREAM_UNAVAILABLE`, so
+the client reconnects later. So does a review from `gateway/kube` that cannot reach the API server. An
+`Authorizer` of your own must return `gateway.UpstreamUnavailable` when it cannot reach what it asks; an
+error that is not a `*gateway.StreamError` becomes a terminal `INTERNAL`. Zero interval keeps cycle-only
 checks; zero timeout uses 10 seconds. Timed checks do not call `Clients`.
 
 A timed check shares the subscriber's delivery gate: while it runs, that subscriber receives no
@@ -171,10 +173,17 @@ stream, so that a review never approves a watch on another server. Subscribers a
 alone, so one `SharedBackend` over several API servers can serve one caller another's objects. See
 [several API servers](adopting.md#several-api-servers).
 
-The adapter refuses an incomplete review, and an explicit `Denied` wins over `Allowed`. The service
-account needs `create` on `subjectaccessreviews` (`system:auth-delegator`), not impersonation rights.
+An explicit `Denied` wins over `Allowed`. A review that is not allowed and reports an evaluation error is
+a failed check, not a denial, even when it also says `Denied`: a webhook that timed out can answer both. The
+stream ends with a non-terminal `UPSTREAM_UNAVAILABLE`, the error's text goes to `Diagnostics` only, and
+`CachedAuthorizer` does not reuse the answer.
+
+The service account needs `create` on `subjectaccessreviews` (`system:auth-delegator`), not impersonation rights.
 These are SubjectAccessReview requests, not SelfSubjectAccessReview requests. Opening, cycle and timed
 checks use the same authorizer.
+
+When Kubernetes refuses the service account itself, subscribers receive a terminal `INTERNAL` that does
+not name it: the refusal is not about their access. `Diagnostics` receives the original.
 
 ### What the SubjectAccessReview asks
 

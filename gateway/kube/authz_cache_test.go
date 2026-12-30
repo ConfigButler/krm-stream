@@ -3,6 +3,9 @@ package kube
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -10,7 +13,9 @@ import (
 
 	authzv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/ConfigButler/krm-stream/gateway"
@@ -215,6 +220,83 @@ func TestAFailedReviewIsSharedButNeverReused(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// Every answer a review can hold, and what the caller gets. A failed evaluation is retryable and never
+// reused, whatever Denied says; its text can name internal addresses, so it stays off the wire.
+func TestWhatAReviewStatusMeans(t *testing.T) {
+	const detail = "webhook https://10.43.0.9 timed out"
+	for name, tc := range map[string]struct {
+		status  authzv1.SubjectAccessReviewStatus
+		code    gateway.ErrorCode // empty: allowed
+		message string
+		reused  bool
+	}{
+		"allowed":                      {authzv1.SubjectAccessReviewStatus{Allowed: true}, "", "", true},
+		"allowed despite an error":     {authzv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: detail}, "", "", true},
+		"no opinion":                   {authzv1.SubjectAccessReviewStatus{Reason: "no rule"}, gateway.CodeForbidden, "no rule", true},
+		"denied":                       {authzv1.SubjectAccessReviewStatus{Denied: true, Reason: "policy"}, gateway.CodeForbidden, "policy", true},
+		"denied over allowed":          {authzv1.SubjectAccessReviewStatus{Allowed: true, Denied: true, Reason: "policy"}, gateway.CodeForbidden, "policy", true},
+		"no opinion after an error":    {authzv1.SubjectAccessReviewStatus{EvaluationError: detail}, gateway.CodeUpstreamUnavailable, "", false},
+		"denied because of an error":   {authzv1.SubjectAccessReviewStatus{Denied: true, EvaluationError: detail}, gateway.CodeUpstreamUnavailable, "", false},
+		"denied over allowed on error": {authzv1.SubjectAccessReviewStatus{Allowed: true, Denied: true, EvaluationError: detail}, gateway.CodeUpstreamUnavailable, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs, reviews := fake.NewSimpleClientset(), 0
+			cs.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				reviews++
+				sar := a.(k8stesting.CreateAction).GetObject().(*authzv1.SubjectAccessReview)
+				sar.Status = tc.status
+				return true, sar, nil
+			})
+			check := func(a gateway.Authorizer) {
+				t.Helper()
+				err := a.Authorize(t.Context(), Subject{User: "alice"}, cacheScope)
+				if tc.code == "" {
+					if err != nil {
+						t.Fatalf("err = %v, want allowed", err)
+					}
+					return
+				}
+				wantCode(t, err, tc.code)
+				var se *gateway.StreamError
+				errors.As(err, &se)
+				if ev := se.Event(); ev.Terminal != (tc.code == gateway.CodeForbidden) || !strings.Contains(ev.Message, tc.message) || strings.Contains(ev.Message, detail) {
+					t.Errorf("the browser would receive %+v", ev)
+				}
+				if tc.code == gateway.CodeUpstreamUnavailable && !strings.Contains(err.Error(), detail) {
+					t.Errorf("err = %v, want the evaluation error for Diagnostics", err)
+				}
+			}
+			check(SubjectAccessReviewAuthorizer(cs, subjectIsPrincipal))
+
+			cached := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Hour)
+			check(cached)
+			reviews = 0
+			check(cached)
+			if reused := reviews == 0; reused != tc.reused {
+				t.Errorf("reused = %v, want %v", reused, tc.reused)
+			}
+		})
+	}
+}
+
+// client-go's rate limiter refuses at once when a request's turn would come after its deadline. That is
+// a busy gateway, not a broken one, and not the caller's fault.
+func TestAReviewHeldUpByTheRateLimiterIsRetryable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`))
+	}))
+	defer srv.Close()
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL, QPS: 0.001, Burst: 1}) // list passes, watch waits
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	err = SubjectAccessReviewAuthorizer(cs, subjectIsPrincipal).Authorize(ctx, Subject{User: "alice"}, cacheScope)
+	wantCode(t, err, gateway.CodeUpstreamUnavailable)
 }
 
 func TestASharedReviewIsBounded(t *testing.T) {

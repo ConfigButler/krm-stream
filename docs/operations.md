@@ -44,6 +44,11 @@ browser receives only the protocol code and a message chosen for it. Redact befo
 | 404 | `SCOPE_INVALID` |
 | 429, 5xx, unreachable | `UPSTREAM_UNAVAILABLE`, with `Retry-After` as `retryAfterMs`; the connection closes and the client retries |
 
+Two answers do not follow this table. A 401 or 403 for the identity behind a `SharedBackend` reaches
+browsers as a terminal `INTERNAL`, because it is the gateway's access that was refused, not theirs. And a
+SubjectAccessReview that fails to evaluate or runs out of time is `UPSTREAM_UNAVAILABLE`, not a denial.
+`Diagnostics` receives the original error for both.
+
 - **Streams stuck in `syncing` without errors.** client-go retries a 429 or 5xx that carries
   `Retry-After` up to ten times before the gateway sees it, and the browser waits with heartbeats
   meanwhile. Look at API-server load.
@@ -108,6 +113,14 @@ With a positive bound, an unsupported writer aborts before streaming and emits
 [capability-check recipe](../gateway/kube/examples/sharedstream/README.md#middleware-capability-test).
 HTTP/1.1, TLS HTTP/2 (including two streams on one connection), and transparent and opaque wrappers
 are tested; other middleware and proxy combinations need host tests.
+
+When the host cancels a request's context, `Handler` returns and the response ends as a complete one. A
+host that must mark it as cut short panics with `http.ErrAbortHandler` after `Handler` returns.
+
+client-go's rate limiter skips watches, so `rest.Config.QPS` does not bound how fast they open. For one
+budget over everything an identity sends, limit in the transport, with `rest.Config.Wrap`. The limiter does
+hold back access reviews: when a review's turn would come after its deadline, the check ends as
+`UPSTREAM_UNAVAILABLE`. Size `QPS` and `Burst` for your [recheck bursts](auth.md#what-checks-cost).
 
 For authorization bursts and the limits of the 200-subscriber profile, see the
 [shared-host capacity guide](../gateway/kube/examples/sharedstream/README.md#verification-and-capacity).
