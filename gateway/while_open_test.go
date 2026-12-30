@@ -149,6 +149,43 @@ func TestARecheckRequestedBetweenSnapshotsStillAsksWhileOpen(t *testing.T) {
 	})
 }
 
+// A check that the end of a watch interrupts has not answered its request, so the next cycle asks again.
+func TestARecheckInterruptedByAResyncIsAskedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log, upstream := new(askLog), newFakeUpstream()
+		g := whileOpenGateway(log, upstream)
+		g.ReauthorizationInterval = 0 // only the request can lead to a check
+		answer, interrupted := g.WhileOpen, false
+		g.WhileOpen = AuthorizerFunc(func(ctx context.Context, p Principal, s Scope) error {
+			if !interrupted {
+				interrupted = true
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return answer.Authorize(ctx, p, s)
+		})
+		log.refuse("while open", Forbidden("revoked"))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := make(reauthEvents, 32)
+		done := make(chan error, 1)
+		go func() { done <- g.Stream(ctx, "alice", sharedScopeUnderTest, "", events) }()
+		synctest.Wait()
+		g.Rechecks.Request(nil)
+		synctest.Wait()
+		upstream.send(WatchEvent{Type: WatchError, Err: ResyncRequired("expired")})
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if se := asStreamError(err); se.Code != CodeForbidden || !se.Terminal {
+				t.Fatalf("err = %v, want the refusal", err)
+			}
+		default:
+			t.Fatal("the interrupted request was lost: the stream is still open")
+		}
+	})
+}
+
 func TestWhileOpenThatWouldNeverRunIsRefused(t *testing.T) {
 	const want = "WhileOpen requires a positive ReauthorizationInterval or Rechecks"
 	o := validOptions()

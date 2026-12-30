@@ -100,10 +100,18 @@ These gauges do not count HTTP requests still resolving identity.
 **Watches.** Wrap a backend in `gateway.ObserveBackend` to receive `upstream_watch_opened` once a watch opens
 and `upstream_watch_closed` once it is stopped. An attempt that fails reports neither. Wrap the backend *inside*
 a `SharedBackend`, to count real watches rather than subscribers, and use one observer per identity to tell
-them apart:
+them apart. For streams that share the service's watches:
 
 ```go
 shared := gateway.NewSharedBackend(gateway.ObserveBackend(serviceBackend, sharedWatches), gateway.SharedOptions{})
+options.Clients = func(context.Context, string, gateway.Principal) (gateway.Backend, error) {
+    return shared, nil
+}
+```
+
+For streams that watch as the user:
+
+```go
 options.Clients = func(ctx context.Context, target string, p gateway.Principal) (gateway.Backend, error) {
     own, err := backendFor(ctx, target, p)
     if err != nil {
@@ -117,7 +125,8 @@ To compare with the API server's own count, read `apiserver_longrunning_requests
 and `verb="WATCH"`, as the shared-host fixture does.
 
 **Access decisions.** `kube.CachedAuthorizer` reports each decision to `OnDecision`: allowed, denied or failed,
-whether it was reused, and how long Kubernetes took. It carries no subject and no scope, so every field is a safe label:
+whether it was reused, and how long Kubernetes took. It carries no subject and no scope, so the outcome and
+whether it was reused are safe labels. Record the duration in a histogram, never as a label:
 
 ```go
 reviews := kube.NewCachedAuthorizer(clientset, subjectFromUser, kube.CachedAuthorizerOptions{

@@ -90,8 +90,15 @@ func TestWhileOpenEndsAPerUserStreamWhenWatchIsRevoked(t *testing.T) {
 		t.Fatal("opening asked for a review; the watch itself is the check there")
 	}
 	rechecks.Request(nil)
-	if err := <-answers; err != nil {
-		t.Fatalf("a caller who may still watch was refused: %v", err)
+	select {
+	case err := <-answers:
+		if err != nil {
+			t.Fatalf("a caller who may still watch was refused: %v", err)
+		}
+	case err := <-done:
+		t.Fatalf("the stream ended before its check: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the requested check never ran")
 	}
 
 	role.Rules[0].Verbs = []string{"list"}
