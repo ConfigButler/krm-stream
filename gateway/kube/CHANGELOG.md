@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.0](https://github.com/ConfigButler/krm-stream/compare/gateway/kube/v0.11.0...gateway/kube/v0.12.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gateway:** kube.NewCachedAuthorizer takes kube.CachedAuthorizerOptions instead of a TTL. Replace NewCachedAuthorizer(cs, subjectFor, ttl) with NewCachedAuthorizer(cs, subjectFor, kube.CachedAuthorizerOptions{TTL: ttl}).
+
+### Features
+
+* **gateway:** check per-user streams while open, and observe watches and decisions ([#92](https://github.com/ConfigButler/krm-stream/issues/92)) ([247ae9d](https://github.com/ConfigButler/krm-stream/commit/247ae9d7a3c269c058cf2e1141a7c575a194aad6))
+
+
+### Bug Fixes
+
+* **gateway:** do not report a failed access check as a denial ([#91](https://github.com/ConfigButler/krm-stream/issues/91)) ([a5ce144](https://github.com/ConfigButler/krm-stream/commit/a5ce144ce31439b3d1ab3e161133bfa08f5d7ba4))
+
 ## [0.11.0](https://github.com/ConfigButler/krm-stream/compare/gateway/kube/v0.10.0...gateway/kube/v0.11.0) (2026-12-23)
 
 
