@@ -19,6 +19,10 @@ const (
 	// ObservationSharedSubscriptionClosed reports an attachment becoming inactive once.
 	// Overflow, scope death and leave end attachment; owned cleanup may finish later.
 	ObservationSharedSubscriptionClosed ObservationKind = "shared_subscription_closed"
+	// ObservationUpstreamWatchOpened reports a watch opened by a backend wrapped with ObserveBackend.
+	ObservationUpstreamWatchOpened ObservationKind = "upstream_watch_opened"
+	// ObservationUpstreamWatchClosed reports such a watch being stopped, once.
+	ObservationUpstreamWatchClosed ObservationKind = "upstream_watch_closed"
 	// ObservationCycleStarted reports a new snapshot cycle after authorization and projection selection.
 	ObservationCycleStarted ObservationKind = "cycle_started"
 	// ObservationEventEmitted reports a protocol event accepted by the consumer sink.

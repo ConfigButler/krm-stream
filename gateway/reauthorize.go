@@ -23,7 +23,7 @@ func (s *authorizationSink) Emit(ctx context.Context, event Event) error {
 	return s.sink.Emit(ctx, event)
 }
 
-func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scope Scope, requested Projection, policy ProjectionPolicy, backend Backend, projection Projection, revisions map[string]map[string]redactionState, wake <-chan struct{}, sink Sink) error {
+func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scope Scope, requested Projection, policy ProjectionPolicy, backend Backend, projection Projection, revisions map[string]map[string]redactionState, wake chan struct{}, sink Sink) error {
 	if g.ReauthorizationInterval <= 0 && wake == nil {
 		return g.cycle(ctx, backend, scope, projection, revisions, sink)
 	}
@@ -53,6 +53,9 @@ func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scop
 			}
 			checkCtx, finish := context.WithTimeout(cycleCtx, timeout)
 			err := g.Authorizer.Authorize(checkCtx, principal, scope)
+			if err == nil && g.WhileOpen != nil {
+				err = g.WhileOpen.Authorize(checkCtx, principal, scope)
+			}
 			if err == nil {
 				var selected Projection
 				selected, err = policy.SelectProjection(checkCtx, principal, scope, requested)
@@ -75,6 +78,11 @@ func (g *Gateway) authorizedCycle(ctx context.Context, principal Principal, scop
 			teardown := cycleCtx.Err() != nil && errors.Is(err, context.Canceled)
 			finish()
 			if teardown {
+				// The check gave no answer, so its request stays pending for the next cycle.
+				select {
+				case wake <- struct{}{}:
+				default: // one is already pending, or there are no Rechecks
+				}
 				gate.mu.Unlock()
 				done <- nil
 				return

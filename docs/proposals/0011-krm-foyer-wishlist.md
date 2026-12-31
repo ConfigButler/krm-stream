@@ -1,6 +1,6 @@
 # Proposal 0011: Answering the krm-foyer wishlist
 
-**Status: step 1 of the [delivery plan](#delivery) is implemented; the rest is proposed.** Answers asks 14 to 22 of the
+**Status: steps 1, 3 and 4 of the [delivery plan](#delivery) are implemented; 2 and 5 are proposed.** Answers asks 14 to 22 of the
 [krm-foyer wishlist](https://github.com/ConfigButler/krm-foyer/pull/60) (`26ddf3f`), checked on
 2026-12-25 against krm-stream 0.11.0 (`b653c16`) by reading the source, and by running it where noted.
 
@@ -80,7 +80,7 @@ terminal `INTERNAL` with a fixed message, and keeps the original as `Cause`.
 ```go
 gateway.StreamConfig{
     Authorizer: gateway.AllowAll{}, // each watch opens as the caller, so Kubernetes decides
-    WhileOpen:  kube.SelfSubjectAccessReviewAuthorizer(clientFor),
+    WhileOpen:  kube.SelfSubjectAccessReviewAuthorizer(reviewsFor),
     Clients:    clientsForUser,
     ReauthorizationInterval: 30 * time.Second,
     WriteTimeout:            10 * time.Second,
@@ -97,8 +97,13 @@ then `WhileOpen`; openings and new snapshots ask `Authorizer` only. Compared wit
 
 `Handler` panics, and `ServeStream` refuses, when `WhileOpen` is set without an interval or `Rechecks`, since it would never run.
 
-**`SelfSubjectAccessReviewAuthorizer`** takes a function from `Principal` to a
-`SelfSubjectAccessReviewsGetter`: narrower than a clientset, and cheaper to build per user.
+A recheck requested between two snapshots stays pending when `WhileOpen` is set, because the check that
+begins the next snapshot does not ask it.
+
+**`SelfSubjectAccessReviewAuthorizer`** takes a function that returns a
+`SelfSubjectAccessReviewsGetter`: narrower than a clientset, and cheaper to build per user. The function
+receives the context, target and principal, as `ClientFor` does: with several targets, the principal alone does
+not say which API server the open watch is on.
 
 - It asks about `watch` only: opening a watch always needs that verb. Asking about `list` too would
   end streams of users who may watch but not list, and costs a second request.
@@ -118,7 +123,8 @@ ends it at the next check, where today it ends at the next new snapshot.
   `SharedBackend` to count real upstream watches; use one observer per identity to tell them apart.
 - `NewCachedAuthorizer` takes `CachedAuthorizerOptions{TTL, OnDecision}` in place of its `ttl`
   argument. `OnDecision` receives the outcome (allowed, denied or failed), whether it was reused,
-  and how long the review took. It receives no subject and no scope. This is a breaking signature change.
+  and how long the review took. It receives no subject and no scope. A review is reported even when the
+  check that asked has left. This is a breaking signature change.
 
 This reverses the deferral of metric APIs in [proposal 0007](0007-shared-stream-host-integration.md):
 a host has now shown that wrapping cannot see how often the cache asks.
@@ -184,7 +190,7 @@ gain a field selector.
 
 ## Delivery
 
-Separate pull requests, each from `main`:
+Separate pull requests, each from `main`; 3 and 4 share one:
 
 | Order | Contents | Release | Tests that decide it |
 |---|---|---|---|
@@ -200,7 +206,8 @@ Orders 2 to 5 do not depend on each other. Order 1 goes first because shared str
 flag, watch-counting wrappers, `ownRefusal`, per-request target list, refusal inference and its copies of the
 name rule. Its own `internal/recheck` stays for `/k8s` answers, which krm-stream does not serve.
 
-## Questions for krm-foyer
+## Question for krm-foyer
 
-1. Is ending a per-user stream when `watch` is lost but `list` remains acceptable?
-2. Is it enough to tell the person that edited Secret values were not kept?
+Is ending a per-user stream when `watch` is lost but `list` remains acceptable? It is implemented that way.
+
+**Decided:** edited Secret values are never kept across a page load. `restoreDrafts` reports them as left out.

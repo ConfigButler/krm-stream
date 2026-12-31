@@ -5,7 +5,7 @@ host's scope and projection decisions. How Kubernetes checks a caller depends on
 
 | Backend | Kubernetes identity | Host responsibility |
 |---|---|---|
-| Per-user | The caller's token or an impersonated user | Resolve the caller, authorize the scope and supply their client. |
+| Per-user | The caller's token or an impersonated user | Resolve the caller, authorize the scope and supply their client. To notice lost access on an open stream, add `kube.SelfSubjectAccessReviewAuthorizer` as [`WhileOpen`](#checking-a-per-user-stream-while-it-is-open). |
 | Shared | One service identity | Authorize every subscriber before serving cached objects; use `kube.SubjectAccessReviewAuthorizer` for Kubernetes RBAC decisions. |
 
 Prefer a per-user backend: Kubernetes RBAC is then the boundary by construction. This page explains what
@@ -59,6 +59,7 @@ endpoints and redirect handling; see [adoption](adopting.md#3-connect-the-browse
   choose the refusal (`UNAUTHENTICATED`, `UPSTREAM_UNAVAILABLE`); any other error is sent as
   `UNAUTHENTICATED` without its text.
 - `Authorizer` denies unauthorized scopes before a watch opens and on every later check.
+- `WhileOpen`, optional, is a second `Authorizer` that only [timed and requested checks](#checking-a-per-user-stream-while-it-is-open) ask.
 - `Clients` supplies the backend for that identity and target. Build it with
   `kube.NewBackendForConfig`, which refuses redirects: client-go would otherwise carry the caller's
   token to wherever a redirect points. A dynamic client for `kube.NewBackend` must be built on
@@ -102,6 +103,39 @@ mounted middleware supports flushing and write deadlines with the
 [capability-check recipe](../gateway/kube/examples/sharedstream/README.md#middleware-capability-test).
 `Stream` allows timed checks with any sink; the host bounds that sink's I/O and honors cancellation.
 
+### Checking a per-user stream while it is open
+
+Kubernetes authorizes a watch when it starts, and not again while it stays open. For a backend that acts as the
+caller, that makes a review before opening redundant, and a review afterwards necessary. `WhileOpen` is
+asked by timed and requested checks only, after `Authorizer`:
+
+```go
+options.Authorizer = gateway.AllowAll{} // or your own rules: these run at every check
+options.WhileOpen = kube.SelfSubjectAccessReviewAuthorizer(
+    func(ctx context.Context, target string, p gateway.Principal) (authorizationv1.SelfSubjectAccessReviewsGetter, error) {
+        return reviewClientFor(ctx, target, p) // the same API server and credential as Clients
+    })
+```
+
+It asks with the caller's own credential, so it needs no service account. Each check is one
+SelfSubjectAccessReview for `watch`, with the scope's name and label selector as the watch sent them:
+
+| Kubernetes answers | The stream ends with |
+|---|---|
+| Allowed | It stays open |
+| Not allowed | Terminal `FORBIDDEN` |
+| Not allowed, with an evaluation error; or no answer | `UPSTREAM_UNAVAILABLE`; the client reconnects later |
+| 401 | Terminal `UNAUTHENTICATED`: the credential ended |
+| 403 for the review itself | Terminal `INTERNAL`; `Diagnostics` names `system:basic-user`, the role that normally allows it |
+
+A caller who loses `watch` but keeps `list` loses the stream at the next check, because Kubernetes would not let
+them open it again. Nothing is cached; a host that reuses answers must key them on the credential, not
+the username, because a new token can carry other groups.
+
+`WhileOpen` only adds a check. Do not move the review of a [shared watch](#shared-watch-authorization) there:
+a new subscriber reads the cache, so it must be authorized before opening. `Handler` and
+`ServeStream` panic when `WhileOpen` is set without an interval or `Rechecks`, because it would never run.
+
 ### Checking at once when access changes
 
 A host that learns of a change itself, from a watch on its own membership objects for example, need not
@@ -127,7 +161,8 @@ change, so keep an interval as the backstop. It can be longer than one that is t
 
 ### What checks cost
 
-Each check costs the host's authorizer a call. With `SubjectAccessReviewAuthorizer`, 200 subscribers
+Each check costs the host's authorizer a call. A per-user stream with `WhileOpen` costs one review per timed
+or requested check, and none for opening. With `SubjectAccessReviewAuthorizer`, 200 subscribers
 on a 30-second interval add about 13 reviews per second (list and watch each), plus opening and
 cycle checks. Choose the interval for both your revocation budget and API-server capacity.
 
@@ -146,7 +181,7 @@ The time from withdrawing access until a stream stops delivering is made of thes
 | Decision freshness | the host | Until the authorizer can see the change: session stores, group sync, any decision cache. |
 | Timer | `ReauthorizationInterval` | Up to one interval until that subscriber's next check; skipped when the host calls `Rechecks.Request`. |
 | Gate wait | not bounded as a whole | Waits for current delivery; `WriteTimeout` bounds individual HTTP writes, not total gate waiting. |
-| Check | `ReauthorizationTimeout` | Starts once the check holds the gate; covers the `Authorizer` and projection policy. |
+| Check | `ReauthorizationTimeout` | Starts once the check holds the gate; covers the `Authorizer`, `WhileOpen` and projection policy together. |
 | Termination | `WriteTimeout`, then the host | The refusal is written as the terminal frame; the request then returns and releases its subscription. |
 
 Measure the total revocation latency for your deployment under its intended load.
@@ -221,6 +256,8 @@ wire it. What it guarantees:
 - After `Invalidate` returns, no later check uses an answer whose review began before it. Make the
   change visible to Kubernetes, call `Invalidate`, then `Rechecks.Request`, in that order.
 - A TTL no longer than `ReauthorizationInterval` does not save a single stream's own timed checks.
+- `OnDecision` reports each decision without its subject or scope, to
+  [measure what a TTL saves](operations.md#counting-what-streams-cost-the-api-server).
 
 A host with a cache of its own must key on the complete subject (user, groups, UID and extra) and the
 complete request, including the verb; keep API servers and targets apart; and never let a reused review

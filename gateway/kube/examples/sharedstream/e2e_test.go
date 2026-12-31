@@ -216,6 +216,9 @@ func TestSharedHostRealAPI(t *testing.T) {
 	if active != baseline+1 {
 		t.Fatalf("API watch count baseline=%g active=%g", baseline, active)
 	}
+	if got := counters.UpstreamWatches.Load(); got != 1 {
+		t.Fatalf("host counts %d upstream watches, the API server one more than its baseline", got)
+	}
 	t.Logf("API-server active ConfigMap WATCH requests: baseline=%g active=%g", baseline, active)
 	// Reconnect a quarter of the cohort while others retain the shared watch.
 	for i := range max(1, count/4) {
@@ -271,11 +274,11 @@ func TestSharedHostRealAPI(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		got := activeConfigMapWatches(ctx, t, admin)
-		if got == baseline && counters.Streams.Load() == 0 && counters.Subscriptions.Load() == 0 {
+		if got == baseline && counters.Streams.Load() == 0 && counters.Subscriptions.Load() == 0 && counters.UpstreamWatches.Load() == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("cleanup: API=%g baseline=%g streams=%d subscriptions=%d", got, baseline, counters.Streams.Load(), counters.Subscriptions.Load())
+			t.Fatalf("cleanup: API=%g baseline=%g streams=%d subscriptions=%d upstream=%d", got, baseline, counters.Streams.Load(), counters.Subscriptions.Load(), counters.UpstreamWatches.Load())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

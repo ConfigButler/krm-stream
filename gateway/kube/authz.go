@@ -135,12 +135,7 @@ func reviewAccess(ctx context.Context, cs kubernetes.Interface, subject Subject,
 			continue
 		}
 		if status.EvaluationError != "" {
-			// An authorizer failed, so this is no answer, even when Denied is set: a webhook with
-			// `failurePolicy: Deny` that times out reports both, and the API server answers a real
-			// request like that with a 500, not a 403. The error can name internal addresses, so it
-			// goes in the cause only.
-			unanswered := gateway.UpstreamUnavailable("Kubernetes could not check access to this resource; retry later", 0)
-			return nil, withCause(unanswered, fmt.Errorf("krm-stream/kube: subject access review (%s): evaluation error: %s", verb, status.EvaluationError))
+			return nil, notEvaluated(fmt.Sprintf("subject access review (%s)", verb), status)
 		}
 		// The API server's own words, so an operator can find this decision in the audit log
 		// rather than guessing at ours.
@@ -148,6 +143,15 @@ func reviewAccess(ctx context.Context, cs kubernetes.Interface, subject Subject,
 			verb, groupResource(scope), subject.User, status.Reason)), nil
 	}
 	return nil, nil
+}
+
+// notEvaluated is a review that is not allowed and has an evaluation error. An authorizer failed, so this
+// is no answer, even when Denied is set: a webhook with `failurePolicy: Deny` that times out reports
+// both, and the API server answers a real request like that with a 500, not a 403. The error can name
+// internal addresses, so it goes in the cause only.
+func notEvaluated(review string, status authzv1.SubjectAccessReviewStatus) *gateway.StreamError {
+	return withCause(gateway.UpstreamUnavailable("Kubernetes could not check access to this resource; retry later", 0),
+		fmt.Errorf("krm-stream/kube: %s: evaluation error: %s", review, status.EvaluationError))
 }
 
 func review(ctx context.Context, cs kubernetes.Interface, s Subject, scope gateway.Scope, verb string) (authzv1.SubjectAccessReviewStatus, error) {

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -58,7 +60,7 @@ func TestCachedDecisionsAreReusedUntilTheTTL(t *testing.T) {
 				var allow atomic.Bool
 				allow.Store(allowed)
 				cs, reviews := countingReviewer(&allow)
-				c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Minute)
+				c := NewCachedAuthorizer(cs, subjectIsPrincipal, CachedAuthorizerOptions{TTL: time.Minute})
 				perDecision := int32(1) // a refused list is not followed by a watch
 				if allowed {
 					perDecision = 2
@@ -110,7 +112,7 @@ func TestCachedDecisionsAreKeyedOnTheWholeQuestion(t *testing.T) {
 	var allow atomic.Bool
 	allow.Store(true)
 	cs, reviews := countingReviewer(&allow)
-	c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Hour)
+	c := NewCachedAuthorizer(cs, subjectIsPrincipal, CachedAuthorizerOptions{TTL: time.Hour})
 	for range 2 { // the second round is answered from the cache
 		for _, q := range questions {
 			if err := c.Authorize(t.Context(), q.subject, q.scope); err != nil {
@@ -137,7 +139,7 @@ func TestSubjectForRunsOnEveryCachedCheck(t *testing.T) {
 			return Subject{}, errors.New("session ended")
 		}
 		return p.(Subject), nil
-	}, time.Hour)
+	}, CachedAuthorizerOptions{TTL: time.Hour})
 	alice := Subject{User: "alice"}
 	if err := c.Authorize(t.Context(), alice, cacheScope); err != nil {
 		t.Fatal(err)
@@ -159,7 +161,7 @@ type pendingAsk struct {
 
 func blockingCache(ttl time.Duration) (*CachedAuthorizer, chan pendingAsk) {
 	asks := make(chan pendingAsk, 16)
-	c := NewCachedAuthorizer(nil, subjectIsPrincipal, ttl)
+	c := NewCachedAuthorizer(nil, subjectIsPrincipal, CachedAuthorizerOptions{TTL: ttl})
 	c.ask = func(ctx context.Context, _ Subject, _ gateway.Scope) (*gateway.StreamError, error) {
 		p := pendingAsk{ctx: ctx, answer: make(chan error, 1)}
 		asks <- p
@@ -270,7 +272,7 @@ func TestWhatAReviewStatusMeans(t *testing.T) {
 			}
 			check(SubjectAccessReviewAuthorizer(cs, subjectIsPrincipal))
 
-			cached := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Hour)
+			cached := NewCachedAuthorizer(cs, subjectIsPrincipal, CachedAuthorizerOptions{TTL: time.Hour})
 			check(cached)
 			reviews = 0
 			check(cached)
@@ -316,7 +318,7 @@ func TestInvalidateForgetsAFinishedDecision(t *testing.T) {
 	var allow atomic.Bool
 	allow.Store(true)
 	cs, _ := countingReviewer(&allow)
-	c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Hour)
+	c := NewCachedAuthorizer(cs, subjectIsPrincipal, CachedAuthorizerOptions{TTL: time.Hour})
 	if err := c.Authorize(t.Context(), Subject{User: "alice"}, cacheScope); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +361,7 @@ func TestExpiredDecisionsAreDropped(t *testing.T) {
 		var allow atomic.Bool
 		allow.Store(true)
 		cs, _ := countingReviewer(&allow)
-		c := NewCachedAuthorizer(cs, subjectIsPrincipal, time.Minute)
+		c := NewCachedAuthorizer(cs, subjectIsPrincipal, CachedAuthorizerOptions{TTL: time.Minute})
 		for _, user := range []string{"a", "b", "c"} {
 			_ = c.Authorize(t.Context(), Subject{User: user}, cacheScope)
 		}
@@ -377,5 +379,66 @@ func TestCachedAuthorizerRefusesANegativeTTL(t *testing.T) {
 			t.Fatal("a negative TTL was accepted")
 		}
 	}()
-	NewCachedAuthorizer(nil, subjectIsPrincipal, -1)
+	NewCachedAuthorizer(nil, subjectIsPrincipal, CachedAuthorizerOptions{TTL: -1})
+}
+
+// One report per check that got an answer, and one per time Kubernetes was asked, so the two can be told
+// apart whatever the checks that asked go on to do.
+func TestDecisionsAreReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, asks := blockingCache(time.Minute)
+		var mu sync.Mutex
+		var got []Decision
+		c.onDecision = func(d Decision) { mu.Lock(); defer mu.Unlock(); got = append(got, d) }
+		want := func(decisions ...Decision) {
+			t.Helper()
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(got, decisions) {
+				t.Fatalf("reported %+v, want %+v", got, decisions)
+			}
+			got = nil
+		}
+		refused := func(check chan error) {
+			t.Helper()
+			if err := <-check; err == nil {
+				t.Fatal("the check passed")
+			}
+		}
+		answer := func(err error) { p := <-asks; time.Sleep(2 * time.Second); p.answer <- err }
+
+		// Failed, and shared by a check that joined while it ran.
+		a := c.start(t.Context())
+		synctest.Wait()
+		b := c.start(t.Context())
+		answer(errors.New("no answer"))
+		refused(a)
+		refused(b)
+		want(Decision{Outcome: DecisionFailed, Took: 2 * time.Second}, Decision{Outcome: DecisionFailed, Reused: true})
+
+		// Allowed, asked by a check that left before the answer came.
+		ctx, leave := context.WithCancel(t.Context())
+		a = c.start(ctx)
+		synctest.Wait()
+		leave()
+		refused(a)
+		want()
+		answer(nil)
+		want(Decision{Outcome: DecisionAllowed, Took: 2 * time.Second})
+		if err := <-c.start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		want(Decision{Outcome: DecisionAllowed, Reused: true})
+
+		c.Invalidate()
+		a = c.start(t.Context())
+		answer(gateway.Forbidden("revoked"))
+		refused(a)
+		want(Decision{Outcome: DecisionDenied, Took: 2 * time.Second})
+
+		// Refused before there was anything to decide.
+		_ = c.Authorize(t.Context(), "nobody", cacheScope)
+		want()
+	})
 }

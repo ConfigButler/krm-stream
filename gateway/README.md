@@ -78,7 +78,7 @@ an opening can leave with its request; the last to leave cancels it. A slow subs
 resnapshotted after `SharedOptions.QueueDepth` live events rather than buffered without bound. See
 [shared-watch authorization](../docs/auth.md#shared-watch-authorization), and
 [which optional parts you need](../docs/adopting.md#which-optional-parts-do-you-need) for when to share,
-recheck open streams or reuse access decisions.
+recheck open streams or reuse access decisions. `ObserveBackend` counts the watches a backend holds open.
 
 ## Guides
 

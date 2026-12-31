@@ -176,6 +176,25 @@ Each check calls your `Authorizer` with the principal captured when the stream o
 that the session is still valid. Someone who is refused gets a terminal error, and the page does not
 reconnect.
 
+To also notice that *Kubernetes* no longer allows the watch, ask it with the user's own credential. It decides
+by itself when a watch opens, so this runs only while a stream is open:
+
+```go
+options.WhileOpen = kube.SelfSubjectAccessReviewAuthorizer(
+    func(_ context.Context, _ string, p gateway.Principal) (authorizationv1.SelfSubjectAccessReviewsGetter, error) {
+        cfg := restConfigFor(p.(*User)) // as in Clients
+        httpClient, err := kube.HTTPClientFor(cfg) // refuses redirects, which could take the token elsewhere
+        if err != nil {
+            return nil, err
+        }
+        return authorizationv1.NewForConfigAndClient(cfg, httpClient)
+    })
+```
+
+`authorizationv1` is `k8s.io/client-go/kubernetes/typed/authorization/v1`. This is for streams that read as
+their own user; [shared watches](#5-optional-share-watches-with-kubernetes-backed-authorization) need their
+review before opening. [Authorization](auth.md#checking-a-per-user-stream-while-it-is-open) lists what each answer does.
+
 ### Check at once when you know access changed
 
 If your application removes the member or suspends the account itself, it need not wait for the timer:
@@ -228,13 +247,14 @@ those ask the same question again. `kube.NewCachedAuthorizer` takes the place of
 `SubjectAccessReviewAuthorizer` and reuses each answer for a short time:
 
 ```go
-reviews := kube.NewCachedAuthorizer(clientset, subjectFromUser, 10*time.Second)
+reviews := kube.NewCachedAuthorizer(clientset, subjectFromUser, kube.CachedAuthorizerOptions{TTL: 10 * time.Second})
 ```
 
 The rest of the example above stays the same, and your own rules still run on every check.
 
 It does not help when everyone has one tab: different people and different resources are different
-questions. To send fewer reviews there, use a slower timer with `Rechecks`.
+questions. To send fewer reviews there, use a slower timer with `Rechecks`. `OnDecision` in the same options
+[shows how often an answer is reused](operations.md#counting-what-streams-cost-the-api-server).
 
 With both, a change takes three steps, in this order:
 

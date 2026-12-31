@@ -23,6 +23,19 @@ type StreamConfig struct {
 	// every snapshot cycle and timed check. Required; gateway.AllowAll{} permits everything explicitly.
 	Authorizer Authorizer
 
+	// WhileOpen is asked too, after Authorizer, by timed and requested checks only: never when a stream
+	// opens or begins a new snapshot. It is for backends that act as the caller. There Kubernetes itself
+	// decides every time a watch opens, but not again while it stays open, so asking it first as well
+	// would only double the requests. Set Authorizer to your own rules, or to AllowAll{} if you have
+	// none, and WhileOpen to kube.SelfSubjectAccessReviewAuthorizer.
+	//
+	// It only ever adds a check. With a SharedBackend, the access review belongs in Authorizer: a
+	// joining subscriber reads the cache, and Kubernetes is not asked about them.
+	//
+	// It needs a positive ReauthorizationInterval or Rechecks, or it would never run. HTTP serving
+	// panics without one; Stream does not check. Nil adds nothing.
+	WhileOpen Authorizer
+
 	// Clients resolves (target, principal) to an upstream. Required.
 	Clients ClientFor
 
@@ -71,8 +84,8 @@ type StreamConfig struct {
 	// positive WriteTimeout with it too. Nil disables host-requested checks.
 	Rechecks *Rechecks
 
-	// ReauthorizationTimeout bounds each timed or requested check's Authorizer and projection-policy callbacks,
-	// starting once the check holds the subscriber's delivery gate. Zero defaults to 10 seconds.
+	// ReauthorizationTimeout bounds each timed or requested check's Authorizer, WhileOpen and projection-policy
+	// callbacks together, starting once the check holds the subscriber's delivery gate. Zero defaults to 10 seconds.
 	// Authorizers and projection policies must honor context cancellation.
 	ReauthorizationTimeout time.Duration
 }
