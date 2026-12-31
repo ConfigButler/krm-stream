@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/ConfigButler/krm-stream/compare/@configbutler/krm-stream-v0.11.0...@configbutler/krm-stream-v0.12.0) (2026-12-31)
+
+
+### Miscellaneous Chores
+
+* **@configbutler/krm-stream:** Synchronize krm-stream versions
+
 ## [0.11.0](https://github.com/ConfigButler/krm-stream/compare/@configbutler/krm-stream-v0.10.0...@configbutler/krm-stream-v0.11.0) (2026-12-23)
 
 
